@@ -1,6 +1,9 @@
 import { access, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { lessonKey } from '../src/course-catalog.mjs';
+import { validateReadingPractice } from '../src/reading-practice.mjs';
+import { checkCourseBoot } from './build-course-boot.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const required={
@@ -20,9 +23,12 @@ const validateOptionalNotes=(value,label)=>{
   if(typeof value==='string'){validateOptionalText(value,label);return;}
   if(!Array.isArray(value)||value.some(note=>!nonEmptyText(note)))fail(`${label} must be a non-empty string or an array of non-empty strings when present.`);
 };
-const validateGrammarSourceText=(value,label)=>{
+const validateGrammarSourceText=(value,label,item)=>{
   if(!nonEmptyText(value))return;
-  const headings=value.match(/(?:^|\n)\s*\d+[．.]\s*/g)||[];
+  let structuralText=String(value);
+  const ignoredParts=[item.meaningZh,item.explanationZh,...(Array.isArray(item.notes)?item.notes:[item.notes])];
+  for(const part of ignoredParts)if(nonEmptyText(part))structuralText=structuralText.replace(part,'');
+  const headings=structuralText.match(/(?:^|\n)\s*\d+[．.]\s*/g)||[];
   if(headings.length>1)fail(`${label} sourceText contains more than one numbered grammar heading.`);
 };
 const validateGrammarNotes=(value,label)=>{
@@ -105,6 +111,13 @@ for(const [lessonIndex,lesson] of manifest.lessons.entries()){
   if(manifestLessons.has(manifestKey))fail(`${label} duplicates manifest metadata: Year ${lesson.schoolYear}, ${lesson.book}, Lesson ${lesson.lesson}.`);
   manifestLessons.add(manifestKey);
   if(!present(lesson.vocabulary)&&!present(lesson.grammar))fail(`${label} must reference vocabulary or grammar data.`);
+  if(lesson.schoolYear<=4){
+    const key=lessonKey(lesson);
+    if(lesson.reading!==`./data/reading/${key}.json`)fail(`${label} must reference its original reading exercise.`);
+    const reading=await readJson(resolve(root,lesson.reading));
+    if(!validateReadingPractice(reading,key))fail(`${label} has invalid original reading text or questions.`);
+    validatePublicValue(reading,`${label} reading`);
+  }
   for(const type of ['vocabulary','grammar','reference']){
     if(!present(lesson[type]))continue;
     if(typeof lesson[type]!=='string')fail(`${label} ${type} path must be a string.`);
@@ -123,7 +136,7 @@ for(const [lessonIndex,lesson] of manifest.lessons.entries()){
       if(type==='grammar'&&item.sourceOrder!==itemIndex+1)fail(`${itemLabel} sourceOrder must be ${itemIndex+1} to match its PDF order.`);
       if(type==='grammar'){
         for(const field of ['meaningZh','explanationZh'])if(field in item)validateOptionalText(item[field],`${itemLabel} ${field}`);
-        validateGrammarSourceText(item.sourceText,`${itemLabel}`);
+        validateGrammarSourceText(item.sourceText,`${itemLabel}`,item);
         validateGrammarNotes(item.notes,`${itemLabel} notes`);
         let nestedExampleCount=0;
         if('subpatterns' in item){
@@ -162,4 +175,5 @@ for(const [lessonIndex,lesson] of manifest.lessons.entries()){
   }
 }
 
+await checkCourseBoot();
 console.log(`Data validation passed: ${manifest.lessons.length} lesson(s), ${itemCount} item(s), ${ids.size} unique id(s).`);
