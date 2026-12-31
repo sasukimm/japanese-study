@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { challengeFollowup, completeIntermediateChallenge, intermediateChallengeKey, newChallengeRound, readIntermediateChallenge,
+  readIntermediateChallengeOverview, submitChallengeFollowup, validIntermediateChallenge } from '../src/intermediate-challenge-store.mjs';
+import { challengeTransfers, intermediateChallenges } from '../src/intermediate-challenge-content.mjs';
+import { applyStudyRestore, exportStudyBackup, previewStudyRestore } from '../src/study-backup.mjs';
+import { listeningReplayRanges } from '../src/listening-replay-ranges.mjs';
+import { createLocalServer } from './serve-local.mjs';
+
+const prior = Date.parse('2026-12-30T15:59:00Z');
+const nextDay = Date.parse('2026-12-30T16:01:00Z');
+const memory = () => {
+  const data = new Map();
+  return { get length() { return data.size; }, key:index => [...data.keys()][index] ?? null,
+    getItem:key => data.get(key) ?? null, setItem:(key,value) => data.set(key,value), removeItem:key => data.delete(key) };
+};
+const missed = { ...newChallengeRound('route'), listen:'skipped', read:0, rubric:true, checked:[false,true,false] };
+const ongoing = { ...newChallengeRound('schedule'), listen:2, read:0, rubric:false };
+const old = { version:1, round:ongoing, history:{ route:{round:missed, at:prior} } };
+const device = memory();
+const key = intermediateChallengeKey(null);
+assert.equal(validIntermediateChallenge(old),true);
+device.setItem(key,JSON.stringify(old));
+const overview = (day='2026-12-31') => readIntermediateChallengeOverview(device,null,day);
+assert.equal(overview().todayCompleted,0);
+assert.equal(overview().lastSevenCompleted,1);
+assert.equal(overview().active.stage,'speaking');
+assert.equal(overview().latest.listening,'skipped');
+assert.equal(overview('2026-12-30').due.length,1);
+assert.equal(overview('2026-12-30').upcoming.length,2);
+assert.equal(overview('2026-12-30').nextDueDay,'2026-12-31');
+assert.equal(overview().due.length,3);
+const stored = readIntermediateChallenge(device,null);
+assert.notEqual(challengeFollowup(stored,'route-reading').title,challengeFollowup(stored,'route-speaking').title);
+const bothPending = structuredClone(stored);
+assert.equal(submitChallengeFollowup(bothPending,'route-speaking',[false,false],nextDay).nextDueDay,'2027-01-01');
+assert.equal(challengeFollowup(bothPending,'route-speaking').title,challengeTransfers.route[2].title);
+assert.equal(submitChallengeFollowup(stored,'route-reading',1,prior),null);
+assert.equal(submitChallengeFollowup(stored,'route-reading',1,nextDay).correct,true);
+assert.equal(challengeFollowup(stored,'route-reading'),null);
+assert.equal(submitChallengeFollowup(stored,'route-reading',1,nextDay),null,'same submission cannot count twice');
+assert.equal(submitChallengeFollowup(stored,'route-speaking',[false,true],nextDay).nextDueDay,'2027-01-01');
+assert.equal(submitChallengeFollowup(stored,'route-listening',0,nextDay).correct,true);
+assert.equal(challengeFollowup(stored,'route-listening'),null);
+assert.equal(stored.history.route.at,prior);
+assert.equal(stored.history.route.round.listen,'skipped');
+assert.deepEqual(stored.history.route.readingReview,{answer:1,variant:0,at:nextDay});
+assert.deepEqual(stored.history.route.speakingReview,{goals:[0,2],checked:[false,true],variant:1,at:nextDay});
+device.setItem(key,JSON.stringify(stored));
+assert.deepEqual(overview().latest.current,{listening:'補聽答對',reading:'補練答對',speaking:'尚有 1 項待補練'});
+
+for (const at of [nextDay,nextDay + 5000]) {
+  stored.round = { ...newChallengeRound('route'),listen:0,read:1,rubric:true };
+  assert.equal(completeIntermediateChallenge(stored,[true,true,true],at),true);
+  assert.equal(completeIntermediateChallenge(stored,[true,true,true],at),false);
+}
+assert.equal(validIntermediateChallenge(stored),true);
+device.setItem(key,JSON.stringify(stored));
+assert.equal(overview().todayCompleted,2);
+assert.equal(overview().lastSevenCompleted,3);
+assert.equal(overview().todayFollowups,3);
+assert.equal(overview().lastSevenFollowups,3);
+assert.equal(overview().latest.current.listening,'答對');
+assert.equal(stored.history.route.listeningReview.at,nextDay, 'a repeat keeps the dated historical make-up');
+assert.deepEqual(overview().followupsBySkill,{listening:{attempted:1,completed:1}, reading:{attempted:1,completed:1}, speaking:{attempted:1,completed:0}});
+assert.equal(overview('2027-01-07').lastSevenCompleted,0);
+assert.equal(overview('2027-01-07').lastSevenFollowups,0);
+assert.equal(readIntermediateChallengeOverview(device,'different','2026-12-31').lastSevenFollowups,0);
+const wrongAudio = readIntermediateChallenge(memory(), null);
+wrongAudio.round = { ...newChallengeRound('route'),listen:1,read:1,rubric:true };
+assert.equal(completeIntermediateChallenge(wrongAudio,[true,true,true],prior),true);
+assert.equal(challengeFollowup(wrongAudio,'route-listening').reason,'audio-missed');
+assert.equal(submitChallengeFollowup(wrongAudio,'route-listening',2,nextDay).correct,false);
+assert.equal(challengeFollowup(wrongAudio,'route-listening').reason,'audio-missed');
+assert.equal(submitChallengeFollowup(wrongAudio,'route-listening',0,nextDay).correct,true);
+assert.equal(challengeFollowup(wrongAudio,'route-listening'),null);
+assert.deepEqual(wrongAudio.followupActivity['2026-12-31'].listening,[2,1]);
+
+const exported = exportStudyBackup(device,null);
+const blank = memory();
+assert.equal(await applyStudyRestore(blank,previewStudyRestore(blank,null,exported),() => null),true);
+assert.deepEqual(readIntermediateChallengeOverview(blank,null,'2026-12-31'),overview());
+const tampered = JSON.parse(exported);
+tampered.records.intermediateChallenge.followupActivity['2026-12-31'].speaking = [1,2];
+assert.throws(() => previewStudyRestore(blank,null,JSON.stringify(tampered)),{code:'data'});
+for (const badValue of [{answer:99,variant:0,at:nextDay},{answer:1,variant:9,at:nextDay},{answer:1,variant:0,at:-1}]) {
+  const invalidReview = JSON.parse(exported);
+  invalidReview.records.intermediateChallenge.history.route.readingReview = badValue;
+  assert.throws(() => previewStudyRestore(blank,null,JSON.stringify(invalidReview)),{code:'data'});
+}
+delete tampered.records.intermediateChallenge.followupActivity;
+tampered.records.intermediateChallenge = old;
+assert.equal(validIntermediateChallenge(previewStudyRestore(blank,null,JSON.stringify(tampered)).file.records.intermediateChallenge),true);
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const privateRoot = process.env.JP_STUDY_PRIVATE_TEST_ROOT || (process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA,'JapaneseStudy','private'));
+const server = await createLocalServer({privateRoot,dialogueRoot:process.env.JP_STUDY_DIALOGUE_ROOT,port:0});
+const base = `http://127.0.0.1:${server.address().port}/`;
+const challenge = `${base}#/courses?challenge=intermediate`;
+const browser = await chromium.launch({headless:true, ...(process.env.PLAYWRIGHT_CHANNEL ? {channel:process.env.PLAYWRIGHT_CHANNEL} : {})});
+const context = await browser.newContext({viewport:{width:320,height:740},serviceWorkers:'block'});
+await context.route('https://**/*', interception => interception.abort());
+const page = await context.newPage();
+page.setDefaultTimeout(12000);
+await page.clock.setFixedTime(new Date(nextDay));
+const errors = [];
+page.on('pageerror', error => errors.push(error.message));
+const root = page.locator('[data-intermediate-challenge]');
+
+try {
+  await page.goto(challenge);
+  await root.getByRole('heading',{name:intermediateChallenges.route.title}).waitFor();
+  assert.match(await root.innerText(),/4–6 分鐘.*耳機.*稍後補聽/u);
+  await page.evaluate(({key,old}) => localStorage.setItem(key,JSON.stringify(old)),{key,old});
+  await page.reload();
+  await root.getByRole('heading',{name:/情境口說/u}).waitFor();
+  assert.equal(await root.getByText(intermediateChallenges.schedule.speaking.model,{exact:true}).count(),0);
+  await root.getByText('重讀情境短文',{exact:true}).click();
+  assert.equal(await root.getByText(intermediateChallenges.schedule.reading.paragraphs[0],{exact:true}).isVisible(),true);
+  await page.reload();
+  await root.getByText('重讀情境短文',{exact:true}).click();
+  assert.equal(await root.getByText(intermediateChallenges.schedule.reading.paragraphs[0],{exact:true}).isVisible(),true);
+  assert.equal(await root.getByText(intermediateChallenges.schedule.speaking.model,{exact:true}).count(),0);
+
+  await page.goto(`${challenge}&results=route`);
+  await root.getByRole('heading',{name:'綜合挑戰紀錄'}).waitFor();
+  assert.equal(await root.getByRole('link',{name:'補做原聲聆聽'}).isVisible(),true);
+
+  const info = await (await fetch(`${base}__local/catalog.json`)).json();
+  const scene = intermediateChallenges.route;
+  const audioId = info.lessons[scene.lesson].dialogueAudioId;
+  assert.ok(audioId);
+  const silence = Buffer.alloc(44 + 2_880_000);
+  silence.write('RIFF'); silence.writeUInt32LE(silence.length - 8,4); silence.write('WAVEfmt ',8);
+  silence.writeUInt32LE(16,16); silence.writeUInt16LE(1,20); silence.writeUInt16LE(1,22);
+  silence.writeUInt32LE(8000,24); silence.writeUInt32LE(16000,28); silence.writeUInt16LE(2,32); silence.writeUInt16LE(16,34);
+  silence.write('data',36); silence.writeUInt32LE(silence.length - 44,40);
+  await context.route(`${base}__local/asset/${encodeURIComponent(audioId)}`, request => request.fulfill({contentType:'audio/wav',body:silence}));
+  const source = await (await fetch(`${base}__local/dialogue/${scene.lesson}.json`)).json();
+  const sourceQuestion = source.part2.sections.flatMap(section => section.questions).find(question => question.id === scene.sourceQuestion);
+  const [range] = listeningReplayRanges(scene.lesson,source,sourceQuestion);
+  await root.getByRole('link',{name:'補做原聲聆聽'}).click();
+  await root.getByRole('heading',{name:/原聲聆聽補練/u}).waitFor();
+  assert.equal(await root.locator('[data-challenge-action="followup-listening"]').count(),0);
+  await root.locator('[data-challenge-action="play"]:enabled').press('Enter');
+  await page.waitForFunction(start => {
+    const audio = document.querySelector('[data-challenge-audio-node] audio');
+    return audio && !audio.paused && !audio.seeking && audio.currentTime >= start;
+  },range.start);
+  await root.locator('audio').evaluate((audio,end) => { audio.currentTime = end - .1; },range.end);
+  await root.locator('[data-challenge-action="followup-listening"][data-choice="0"]').press('Enter');
+  await root.getByText('這次答對了',{exact:true}).waitFor();
+  await page.goto(`${challenge}&results=route`);
+  await root.getByRole('heading',{name:'聆聽 · 補聽答對'}).waitFor();
+  assert.equal(await root.getByText('首次聆聽 · 略過，未評估',{exact:true}).isVisible(),true);
+  assert.equal(await root.getByRole('link',{name:'補做原聲聆聽'}).count(),0);
+  await root.getByText('查看最近補聽作答',{exact:true}).click();
+  assert.match(await root.getByText('補練作答 · 2026-12-31',{exact:true}).innerText(),/2026-12-31/u);
+  assert.equal(await root.getByText(scene.listening.reason,{exact:true}).isVisible(),true);
+
+  await page.goto(`${challenge}&followup=route-speaking`);
+  await root.getByRole('heading',{name:/情境口說補練/u}).waitFor();
+  assert.equal(await root.getByText(challengeTransfers.route[1].model,{exact:true}).count(),0);
+  await root.getByRole('button',{name:'我已說完，查看核對要點'}).click();
+  await root.getByText(challengeTransfers.route[1].model,{exact:true}).waitFor();
+  assert.equal(await root.locator('[data-challenge-goal]').count(),2);
+  for (const box of await root.locator('[data-challenge-goal]').all()) await box.check();
+  await root.getByRole('button',{name:'儲存口說自評'}).click();
+  await root.getByText('這次自評已做到所有指定要點',{exact:true}).waitFor();
+
+  await page.goto(`${challenge}&followup=route-reading`);
+  await root.getByRole('heading',{name:/閱讀推論補練/u}).waitFor();
+  assert.equal(await root.getByText(challengeTransfers.route[0].reason,{exact:true}).count(),0);
+  await root.locator('[data-challenge-action="followup-reading"][data-choice="1"]').press('Enter');
+  await root.getByText(challengeTransfers.route[0].reason,{exact:true}).waitFor();
+  await page.reload();
+  await root.getByText(challengeTransfers.route[0].reason,{exact:true}).waitFor();
+  assert.equal(await root.getByText(`你的選擇 · ${challengeTransfers.route[0].choices[1]}`,{exact:true}).isVisible(),true);
+  await page.goto(`${challenge}&results=route`);
+  await root.getByRole('heading',{name:'閱讀推論 · 補練答對'}).waitFor();
+  assert.equal(await root.getByRole('heading',{name:'閱讀推論 · 待重練'}).count(),0);
+  assert.equal(await root.getByRole('heading',{name:'口說 · 補練已做到指定要點'}).isVisible(),true);
+  await root.getByText('查看最近閱讀補練',{exact:true}).click();
+  assert.equal(await root.getByText(challengeTransfers.route[0].reason,{exact:true}).isVisible(),true);
+  const snapshot = await page.evaluate(key => JSON.parse(localStorage.getItem(key)),key);
+  assert.equal(snapshot.round.id,'schedule');
+  assert.equal(snapshot.round.checked,null);
+  assert.equal(Object.keys(snapshot.activity).length,1);
+  assert.deepEqual(snapshot.followupActivity['2026-12-31'],{listening:[1,1],speaking:[1,1],reading:[1,1]});
+  await page.goto(challenge);
+  const history = root.getByText('近 7 日補練紀錄 · 3 次作答',{exact:true});
+  await history.click();
+  assert.match(await root.locator('details[open]').innerText(), /2026-12-31.*原聲聆聽 1／1.*情境口說 1／1.*閱讀推論 1／1/su);
+  const completedView = { ...snapshot, round:snapshot.history.route.round };
+  await page.evaluate(({key,completedView}) => localStorage.setItem(key,JSON.stringify(completedView)),{key,completedView});
+  await page.reload();
+  await root.getByText('原聲聆聽 · 補聽答對',{exact:true}).waitFor();
+  assert.equal(await root.getByText('原聲聆聽 · 已略過',{exact:true}).count(),0);
+  snapshot.followups['route-reading'] = { due:'2026-12-31', variant:2 };
+  await page.evaluate(({key,snapshot}) => localStorage.setItem(key,JSON.stringify(snapshot)),{key,snapshot});
+  await page.goto(`${challenge}&followup=route-reading`);
+  assert.equal(challengeTransfers.route[2].title,'冰上體驗的報到時間');
+  await root.getByRole('heading',{name:/閱讀推論補練.*冰上體驗的報到時間/u}).waitFor();
+  assert.equal(await root.getByText(challengeTransfers.route[2].reason,{exact:true}).count(),0);
+  assert.equal(await root.getByText(challengeTransfers.route[0].reason,{exact:true}).count(),0);
+  assert.equal(await root.getByText('你的選擇',{exact:false}).count(),0);
+  await page.goto(`${challenge}&followup=unrecognised-reading`);
+  await root.getByText('這個補練項目已完成或已不在目前紀錄。',{exact:true}).waitFor();
+  assert.deepEqual(errors,[]);
+  console.log('Challenge follow-ups passed HK-day counts, V1 backup, dated outcomes, optional context, stale links, and isolated audio make-up.');
+} finally {
+  await browser.close();
+  await new Promise(resolve => server.close(resolve));
+}

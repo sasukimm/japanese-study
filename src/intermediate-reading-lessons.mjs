@@ -181,7 +181,8 @@ export function getIntermediateReadingLesson(key) {
 
 export function isIntermediateReaderRoute(route) {
   const lesson = getIntermediateReadingLesson(route?.key);
-  return Boolean(lesson && (route.module === 'reading' || (lesson.sharedListening && route.module === 'listening')));
+  return Boolean(lesson && (route.module === 'reading' && route.mode !== 'extension'
+    || (lesson.sharedListening && route.module === 'listening')));
 }
 
 export const publicIntermediateReaders = intermediateReadingLessons.filter(lesson => lesson.publicReader).map(lesson => ({

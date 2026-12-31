@@ -222,6 +222,7 @@ export function mountJpy5Directory({
   title = '目錄',
   ariaLabel = '本頁目錄',
   idPrefix = 'jpy5-toc',
+  stickyTools,
   signal
 }) {
   if (!host || !Array.isArray(items) || !items.length) return null;
@@ -318,13 +319,37 @@ export function mountJpy5Directory({
     active?.scrollIntoView({ block: 'nearest' });
   }
 
+  const targetAt = index => doc.getElementById(items[index].targetId);
+  let pinnedTarget;
+  let pinnedScroll;
+  let resizeFrame;
+  function clearance() {
+    if (!stickyTools) return 16;
+    const style = win.getComputedStyle(stickyTools);
+    const offset = Number.parseFloat(style.top) || 0;
+    return 16 + (style.position === 'sticky' ? offset + stickyTools.getBoundingClientRect().height : 0);
+  }
+
+  function alignTarget(target) {
+    const y = win.scrollY + target.getBoundingClientRect().top - clearance();
+    win.scrollTo({ top: Math.max(0, y), behavior: 'instant' });
+    pinnedScroll = win.scrollY;
+  }
+
   function scrollToTarget(index) {
-    const target = host.querySelector(`#${CSS.escape(items[index].targetId)}`) || doc.getElementById(items[index].targetId);
+    const target = targetAt(index);
     if (!target) return;
     target.focus?.({ preventScroll: true });
-    const y = win.scrollY + target.getBoundingClientRect().top - 16;
-    win.scrollTo({ top: Math.max(0, y), behavior: 'auto' });
+    pinnedTarget = stickyTools ? index : undefined;
+    alignTarget(target);
     setActive(index);
+  }
+
+  function focusItem(targetId) {
+    const index = items.findIndex(item => item.targetId === targetId);
+    if (index < 0) return false;
+    scrollToTarget(index);
+    return true;
   }
 
   let activeIdx = -1;
@@ -349,10 +374,16 @@ export function mountJpy5Directory({
   }
 
   function updateActive() {
+    if (!host.getClientRects().length) return;
+    if (pinnedTarget !== undefined) {
+      if (Math.abs(win.scrollY - pinnedScroll) <= 2 || resizeFrame) return setActive(pinnedTarget);
+      pinnedTarget = undefined;
+    }
     let current = 0;
-    items.forEach((item, index) => {
-      const el = host.querySelector(`#${CSS.escape(item.targetId)}`) || doc.getElementById(item.targetId);
-      if (el && el.getBoundingClientRect().top <= 72) current = index;
+    const line = stickyTools ? clearance() + 2 : 72;
+    items.forEach((_, index) => {
+      const el = targetAt(index);
+      if (el && el.getBoundingClientRect().top <= line) current = index;
     });
     if (win.scrollY + win.innerHeight >= doc.documentElement.scrollHeight - 4) {
       current = items.length - 1;
@@ -374,13 +405,31 @@ export function mountJpy5Directory({
   }, { signal });
 
   win.addEventListener('scroll', updateActive, { passive: true, signal });
-  win.addEventListener('resize', updateActive, { passive: true, signal });
+  function updateLayout() {
+    if (!stickyTools) return updateActive();
+    if (resizeFrame) return;
+    resizeFrame = win.requestAnimationFrame(() => {
+      resizeFrame = undefined;
+      if (pinnedTarget !== undefined) {
+        const target = targetAt(pinnedTarget);
+        if (target?.getClientRects().length) alignTarget(target);
+      }
+      updateActive();
+    });
+  }
+  win.addEventListener('resize', updateLayout, { passive: true, signal });
+  const sizeObserver = stickyTools && win.ResizeObserver ? new win.ResizeObserver(updateLayout) : null;
+  sizeObserver?.observe(stickyTools);
+  if (sizeObserver && sidebarMount) sizeObserver.observe(sidebarMount);
   win.requestAnimationFrame(updateActive);
 
   return {
     updateActive,
+    focusItem,
     closeSheet,
     dispose() {
+      sizeObserver?.disconnect();
+      if (resizeFrame) win.cancelAnimationFrame(resizeFrame);
       if (sheet.open) sheet.close();
       sidebar.remove();
       trigger.remove();

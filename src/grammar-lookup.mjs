@@ -1,9 +1,12 @@
 import { mountGrammarNotes } from './grammar-notes.mjs';
 import { grammarReferenceDetails } from './grammar-analysis.mjs';
 import { escapeHtml as html, studyDetailsHtml, studySearchText } from './study-content.mjs';
+import { sourceClarificationLabel, sourcePattern } from './source-clarifications.mjs';
 import { lessonKey, materialUrl } from './course-catalog.mjs';
 import { grammarTopics } from './grammar-topics.mjs';
 import { saveNavigation } from './navigation-state.mjs';
+import { grammarTopicReadings, matchingTrails } from './discover-search.mjs';
+import { trailUrl } from './discover-trails.mjs';
 
 // IDs also disambiguate the two books with lessons numbered 1–12.
 export const comparisons = [
@@ -27,15 +30,6 @@ const aliases = {
   'y2-l25-g001': 'たら 如果',
   'y4-l12-g008': 'どちらかといえば どちらかと言えば'
 };
-const topicReadings = {
-  '助詞':'じょし', '名詞修飾與名詞化':'めいししゅうしょく めいしか',
-  '普通形與丁寧形':'ふつうけい ていねいけい ふつうたい ていねいたい',
-  '自動詞與他動詞':'じどうし たどうし', '可能':'かのうけい', '被動':'うけみ 受身',
-  '使役':'しえき', '使役被動':'しえきうけみ 使役受身', '授受':'じゅじゅ',
-  '條件與假設':'じょうけんけい 条件形', '敬語用法':'けいご', '尊敬語':'そんけいご',
-  '謙讓語':'けんじょうご', '意向與願望':'いこうけい', '疑問句':'ぎもんし',
-  '形容詞':'けいようし', '推測與傳聞':'すいりょう でんぶん', '例外':'れいがい'
-};
 const formLinks = [
   ['keigo', '敬語', ['敬語用法','謙讓語','尊敬語']],
   ['plain', '普通形整理', ['普通形與丁寧形','推測與傳聞','引用與轉述']],
@@ -53,13 +47,13 @@ export function normalise(value) {
 export function grammarIndex(items) {
   return items.map(item => {
     const topics = grammarTopics[item.id] || [];
-    const title = item.pattern || item.title;
+    const title = sourcePattern(item) || item.title;
     const forms = normalise(title).replace(/\((て|た|ない|ます|辞書)形\)/g, '$1');
     const related = comparisons.find(([, , ...ids]) => ids.includes(item.id));
     const variants = [aliases[item.id], related?.[1]].filter(Boolean).join(' ').split(' ').map(normalise);
     return { item, title, topics, form: normalise(title), forms, variants,
       meaning: normalise(item.meaningZh || item.supplementary?.meaningZh),
-      text: normalise([studySearchText(item), ...topics, ...topics.map(t => topicReadings[t]), item.id, lessonKey(item), '第'+item.lesson+'課'].join(' ')) };
+      text: normalise([studySearchText(item), ...topics, ...topics.map(t => grammarTopicReadings[t]), item.id, lessonKey(item), '第'+item.lesson+'課'].join(' ')) };
   });
 }
 
@@ -80,7 +74,7 @@ export function searchGrammar(index, query, topic) {
 function supplementDetail(item) {
   if (item.book !== '中級 I' || item.type === 'reference') return '';
   const rule = grammarReferenceDetails(item.id);
-  if (!rule || rule.sourceLabel !== 'AI 補充說明') return '';
+  if (!rule || !['AI 補充說明',sourceClarificationLabel].includes(rule.sourceLabel)) return '';
   const {meaning:explanation,usage:formation,exampleJa:example,exampleZh:translation,comparison,mistake} = rule;
   return `<details class="gl-grammar-supplement">
     <summary>詳細解釋 · AI 補充說明</summary>
@@ -94,6 +88,13 @@ function supplementDetail(item) {
 }
 
 const lessonLabel = item => `${html(item.book)} · 第 ${item.lesson} 課`;
+function trailLinks(trails, context = 'query') {
+  return trails.length ? `<aside class="gl-discover-trails" aria-label="句型辨析">
+    <strong>句型辨析</strong>${trails.map(trail => `<a data-gl-link="trail-${html(context)}-${html(trail.id)}"
+      href="${trailUrl(trail.id)}">${html(trail.title)} <span aria-hidden="true">→</span></a>`).join('')}
+  </aside>` : '';
+}
+
 function detail(row) {
   const {item, topics} = row;
   const table = formLinks.find(([, , labels]) => labels.some(t => topics.includes(t)));
@@ -101,6 +102,7 @@ function detail(row) {
   return `${item.explanationZh && item.explanationZh !== item.meaningZh ? `<p>${html(item.explanationZh)}</p>` : ''}
     ${school}
     ${supplementDetail(item)}
+    ${trailLinks(matchingTrails('', { sourceIds: [item.id], limit: 2 }), item.id)}
     <div class="gl-links">
       <a data-gl-link="${item.id}" href="${materialUrl(item)}">到${lessonLabel(item)}查看 →</a>
       ${table ? `<a data-gl-link="form-${item.id}" href="#/conjugation?section=${table[0]}">詞形變化 · ${table[1]} →</a>` : ''}
@@ -179,7 +181,8 @@ export function createGrammarLookup(root, records) {
         const caption = item.meaningZh?.length <= 25 ? item.meaningZh : item.pattern;
         return `<a data-gl-link="pair-${id}" href="${materialUrl(item)}">${lessonLabel(item)} · ${html(caption)} →</a>`;
       }).join('')}</aside>` : '';
-    list.innerHTML = related + (rows.map(summary).join('') || '<p class="gl-empty">找不到相符的文法。試試其他寫法，或按「清除」重設搜尋及主題。</p>');
+    list.innerHTML = related + trailLinks(matchingTrails(input.value))
+      + (rows.map(summary).join('') || '<p class="gl-empty">找不到相符的文法。試試其他寫法，或按「清除」重設搜尋及主題。</p>');
     for (const entry of list.querySelectorAll('.gl-entry')) {
       if (open.includes(entry.dataset.point)) { fill(entry); entry.open = true; }
     }

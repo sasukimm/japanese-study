@@ -1,18 +1,34 @@
 import { courseReview } from './course-review.mjs';
 import { buildCatalog, courseUrl, lessonKey, lessonUrl, MODULES, moduleStatus, parseCourseRoute, readerBlocks, statusLabel } from './course-catalog.mjs';
-import { buildQuestionBank, REMEDIAL_KEY, normalizeRemedial, startSession, submitAnswer, nextQuestion } from './remedial.mjs';
-import { escapeHtml as html, studyDetailsHtml } from './study-content.mjs';
+import { buildQuestionBank, buildRemedialBank, confirmRemedialComparison, nextQuestion, sessionQuestion, startSession, submitAnswer, submitRecall } from './remedial.mjs';
+import { createRemedialStore } from './remedial-storage.mjs';
+import { escapeHtml as html, studyDetailsHtml, studyQuestionExampleHtml } from './study-content.mjs';
+import { clarifiedSourceExample, questionExplanationText, questionOptionText, questionPromptText, sourcePattern, sourceReading, sourceSpelling } from './source-clarifications.mjs';
+import { matchesStudyAnswer, normalizeTyped } from './study-answers.mjs';
 import { readNavigation, recentLessonStore, saveNavigation } from './navigation-state.mjs';
 import { renderReaderBlocks, renderReaderStudy, validateReaderStudy } from './lesson-reader.mjs';
 import { initialiseIntermediateReader, textbookPractice } from './intermediate-reader.mjs';
 import { renderIntermediateListening } from './intermediate-listening.mjs';
+import { mountIntermediateChallenge } from './intermediate-challenge.mjs';
+import { intermediateChallengeKey } from './intermediate-challenge-store.mjs';
+import { listeningReplayRanges } from './listening-replay-ranges.mjs';
 import { renderIntermediateStudy } from './intermediate-study.mjs';
+import { lessonWorkbookStorageKey } from './lesson-workbook-storage.mjs';
 import { renderUnifiedReading } from './unified-reading.mjs';
 import { getY3IntermediateListeningMeta, isIntermediateBook as isIntermediateLesson, isY13Lesson, renderCoursesHome, renderY13Study, y13ModuleEntries as lessonModuleEntries } from './y13-study.mjs';
 import { getIntermediateReadingLesson, isIntermediateReaderRoute } from './intermediate-reading-lessons.mjs';
 import { renderReadingPractice, validateReadingPractice } from './reading-practice.mjs';
 import { mountParagraphAudio } from './paragraph-audio.mjs';
 import { updatePracticeGrammar, clearPracticeGrammar } from './practice-grammar.mjs';
+import { createDailyReview } from './daily.mjs';
+import { dailyStorageKey } from './daily-store.mjs';
+import { addStudyDays, studyDay } from './daily-plan.mjs';
+import { contrastScope, contrastStorageKey, createContrastReview, readContrastTransferQueue } from './discover-review.mjs';
+import { contrastTrails } from './discover-trails.mjs';
+import { contrastSummaryCues } from './discover-summary.mjs';
+import { readSpeakingReviews, speakingStorageKey } from './listening-speaking-store.mjs';
+import { listeningReviewKey, readListeningReview, requiresListeningRetry, weeklyListeningReview } from './listening-review-store.mjs';
+import { bindLessonExerciseLaunches, lessonExerciseChoices } from './lesson-exercise-entry.mjs';
 
 const PRIVATE_CACHE = 'jp-study-private-v1';
 const META_URL = '/__local/catalog.json';
@@ -21,17 +37,11 @@ const lessonLabel = lesson => `第 ${lesson.schoolYear} 學年 · ${lesson.book}
 const badge = module => `<span class="module-status status-${moduleStatus(module)}">${statusLabel(module)}</span>`;
 const backLink = '<a class="back-link" href="#/courses">← 課程目錄</a>';
 const closeNote = '<p id="remedial-storage-status" role="status"></p>';
+const explanationFor = question => question.contrastZh || questionExplanationText(question);
+const feedbackExplanation = text => text ? `<p data-grammar-context="feedback">${html(text)}</p>` : '';
 const NARRATION_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const NARRATION_RATE_KEY = 'jp-study-narration-rate-v1';
 const moduleLabelFor = (lesson, type) => (!isIntermediateLesson(lesson) && type === 'listening' ? '會話' : MODULES[type]);
-
-function readRemedial() {
-  try {
-    return normalizeRemedial(JSON.parse(localStorage.getItem(REMEDIAL_KEY)));
-  } catch {
-    return normalizeRemedial(null);
-  }
-}
 
 async function cachedPrivate(url) {
   try {
@@ -193,8 +203,8 @@ function initialisePrivateTools(lessons) {
 
 function materialCard(item) {
   return `<article class="course-material" id="source-${html(item.id)}" tabindex="-1">
-    <h3 lang="ja">${html(item.title || item.pattern || item.kanji || item.kana)}</h3>
-    ${item.kanji && item.kana ? `<p lang="ja">${html(item.kana)}</p>` : ''}
+    <h3 lang="ja">${html(item.title || sourcePattern(item) || sourceSpelling(item) || sourceReading(item))}</h3>
+    ${item.kanji && sourceReading(item) ? `<p lang="ja">${html(sourceReading(item))}</p>` : ''}
     ${item.meaningZh ? `<p>${html(item.meaningZh)}</p>` : ''}
     ${item.explanationZh ? `<p>${html(item.explanationZh)}</p>` : ''}
     ${studyDetailsHtml(item)}
@@ -600,18 +610,25 @@ export function paintEarlyCourses(manifest, { year, lesson, getAccountId } = {})
 }
 
 export async function initialiseCourseApp({ manifest, items, references, switchView, openReview,
-  getReviewProgress, getAccountId, restoreLibrary, localPreview, speak, getReading, intermediateReader }) {
+  getReviewProgress, getDailyFlashcards, getFlashcardToday, getAccountId, isWorkbookScopeReady, restoreLibrary,
+  localPreview, speak, getReading, intermediateReader, mountDiscovery }) {
   const coursesPanel = document.querySelector('#courses-view');
   const lessonPanel = document.querySelector('#lesson-view');
   const lessonHeading = document.querySelector('#lesson-route-heading');
   const lessonContent = document.querySelector('#lesson-route-content');
+  const reviewRecovery = document.querySelector('#review-recovery');
+  reviewRecovery?.insertAdjacentHTML('afterend', '<div data-review-listening-record></div>');
+  const reviewListening = reviewRecovery?.nextElementSibling;
   const { reader, loadMetadata } = intermediateReader;
   const vocabulary = key => items.filter(item => item.type === 'vocabulary' && lessonKey(item) === key);
   reader.useCourse({ vocabulary, getReading });
   let practiceController;
   let listeningController;
+  let challengeController;
   let unifiedReadingController;
   let studyController;
+  let workbookScopeVersion = 0;
+  const activeWorkbook = () => studyController && ['vocabulary', 'grammar'].includes(activeRoute?.module);
   lessonPanel.addEventListener('play', event => {
     if (event.target.tagName !== 'AUDIO') return;
     practiceController?.stop();
@@ -624,11 +641,22 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
   const byKey = new Map(catalog.map(lesson => [lesson.key, lesson]));
   const lessonIndex = new Map(catalog.map((lesson, index) => [lesson.key, index]));
   const recent = recentLessonStore(getAccountId);
+  const remedial = createRemedialStore(getAccountId);
+  const listeningReviewLessons = () => isWorkbookScopeReady?.() === false
+    ? {} : readListeningReview(() => window.localStorage, getAccountId());
+  const daily = createDailyReview({
+    catalog, items, getReading, getAccountId, getDailyFlashcards, getFlashcardToday, speak,
+    getRecentYear: () => byKey.get(recent.read()[0]?.key)?.schoolYear,
+    getCorrections: () => remedial.read().state.correctedCards,
+    isChallengeScopeReady:isWorkbookScopeReady,
+    getListeningRevisitCount: day => weeklyListeningReview(listeningReviewLessons(), day)
+  });
   let bank = null;
   let questionsById = null;
   function ensureBank() {
     if (bank) return bank;
-    bank = buildQuestionBank(catalog, items);
+    const legacy = buildQuestionBank(catalog, items);
+    bank = buildRemedialBank(catalog, items, legacy);
     questionsById = new Map(bank.map(question => [question.id, question]));
     const byLesson = new Map();
     for (const q of bank) {
@@ -641,7 +669,8 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
       Object.assign(lesson.modules.exercises, {
         available: count >= 5, count, review: count >= 5 ? 'unverified' : 'missing',
         evidence: '原創練習（AI 輔助），依據本課的學校詞彙、文法與例句編製。',
-        ...courseReview(lesson.key, 'exercises', questions)
+        ...(questions.some(question => question.exerciseType === 'context-cloze')
+          ? {} : courseReview(lesson.key, 'exercises', questions))
       });
     }
     return bank;
@@ -653,12 +682,11 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
       evidence: '原創練習（AI 輔助），依據本課的學校詞彙、文法與例句編製。'
     });
   }
-  let session = readRemedial();
   let objectUrls = [];
   let renderToken = 0;
-  let storageAvailable = true;
   let activeRoute;
   let activeUrl;
+  let contrastReturn;
   let resumeReaderPosition;
   let scrollFrame;
 
@@ -677,7 +705,7 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
   }
 
   function rememberLesson(route, position = null) {
-    if (!byKey.has(route.key)) return;
+    if (!byKey.has(route.key) || route.module === 'reading' && route.mode === 'extension') return;
     recent.remember({ key: route.key, module: route.module, itemId: route.itemId, readerPosition: position });
   }
 
@@ -696,7 +724,19 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
     }
     if (activeRoute.view === 'lesson') {
       const position = activeRoute.module === 'reading' ? readerPosition() : null;
-      saveNavigation('lesson', { scroll: window.scrollY, readerPosition: position });
+      const previous = readNavigation('lesson');
+      const exerciseFocus = activeRoute.module === 'exercises'
+        ? link?.dataset.lessonExerciseLaunch || previous?.exerciseFocus : undefined;
+      let grammarFocus = previous?.grammarFocus;
+      if (activeRoute.module === 'grammar' && link) {
+        const card = link.closest('article[id^="source-"]');
+        grammarFocus = card && link.hasAttribute('data-lesson-grammar-link') ? {
+          card: card.id,
+          link: [...card.querySelectorAll('[data-lesson-grammar-link]')].indexOf(link),
+          top: link.getBoundingClientRect().top
+        } : undefined;
+      }
+      saveNavigation('lesson', { scroll: window.scrollY, readerPosition: position, exerciseFocus, grammarFocus });
       if (position && recent.read()[0]?.readerPosition !== position) rememberLesson(activeRoute, position);
     }
   }
@@ -707,8 +747,15 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
     resumeReaderPosition = link.dataset.resumeReader || null;
     saveCoursePosition(link);
   });
+  document.addEventListener('click', event => {
+    const link = event.target.closest('[data-review-trail-link]');
+    if (!link || event.button !== 0 || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    contrastReturn = { url: location.href, href: link.href, scroll: scrollY, account: getAccountId() };
+  });
   lessonPanel.addEventListener('click', event => {
-    if (event.target.closest('a[href^="#/"]')) saveCoursePosition();
+    const link = event.target.closest('a[href^="#/"]');
+    if (link && !event.defaultPrevented && event.button === 0 && !event.ctrlKey
+      && !event.metaKey && !event.shiftKey && !event.altKey) saveCoursePosition(link);
   });
   window.addEventListener('scroll', () => {
     clearTimeout(scrollFrame);
@@ -717,13 +764,16 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
   }, { passive: true });
   const accountReaderActive = () => {
     const lesson = getIntermediateReadingLesson(activeRoute?.key);
-    return !localPreview && lesson && !lesson.publicReader && activeRoute.module === 'reading';
+    return !localPreview && lesson && !lesson.publicReader && activeRoute.module === 'reading'
+      && activeRoute.mode !== 'extension';
   };
   window.addEventListener('pagehide', () => {
     saveCoursePosition();
     practiceController?.stop();
     listeningController?.dispose();
     listeningController = undefined;
+    challengeController?.dispose();
+    challengeController = undefined;
     unifiedReadingController?.dispose();
     unifiedReadingController = undefined;
     studyController?.dispose();
@@ -735,12 +785,56 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
     }
   });
   window.addEventListener('pageshow', event => {
-    if (event.persisted && accountReaderActive()) void navigate();
+    if (event.persisted && activeRoute?.challenge) void navigate();
+    if (event.persisted && activeRoute?.view === 'remedial') renderRemedial();
+    if (event.persisted && activeRoute?.view === 'review') refreshDiagnosisRecovery();
+    if (event.persisted && activeWorkbook()) studyController.refreshWorkbook?.();
+    if (event.persisted && (accountReaderActive()
+      || activeRoute?.module === 'reading' && activeRoute.mode === 'extension')) void navigate();
   });
   window.addEventListener('jp-study-account-changed', () => {
+    workbookScopeVersion++;
     if (activeRoute?.view === 'courses') renderCourses(activeRoute);
-    if (accountReaderActive() || (!localPreview && !isIntermediateReaderRoute(activeRoute)
+    if (activeRoute?.view === 'review') { renderListeningReviews(); refreshDiagnosisRecovery(); }
+    if (activeRoute?.view === 'remedial') renderRemedial();
+    if (activeWorkbook() || listeningController || accountReaderActive() || (!localPreview && !isIntermediateReaderRoute(activeRoute)
         && ['reading', 'listening'].includes(activeRoute?.module))) void navigate();
+  });
+  window.addEventListener('jp-study-backup-scope-ready', () => {
+    if (activeRoute?.challenge) { renderCourses(activeRoute); return; }
+    if (activeWorkbook()) void navigate();
+    if (['courses', 'review'].includes(activeRoute?.view)) renderListeningReviews();
+    if (['review', 'remedial'].includes(activeRoute?.view)) refreshDiagnosisRecovery();
+    if (activeRoute?.module === 'listening' && activeRoute.mode === 'retry' && listeningController) void navigate();
+  });
+  window.addEventListener('jp-study-backup-restored', () => {
+    workbookScopeVersion++;
+    if (activeRoute?.challenge) { renderCourses(activeRoute); return; }
+    if (['courses', 'review'].includes(activeRoute?.view)) renderListeningReviews();
+    if (['review', 'remedial'].includes(activeRoute?.view)) refreshDiagnosisRecovery();
+    if (activeRoute?.module === 'listening' && activeRoute.mode === 'retry' && listeningController) void navigate();
+  });
+  window.addEventListener('jp-study-listening-review-changed', () => {
+    if (['courses', 'review'].includes(activeRoute?.view)) renderListeningReviews();
+  });
+  window.addEventListener('storage', event => {
+    if (activeRoute?.challenge && (event.key === null || event.key === intermediateChallengeKey(getAccountId()))) renderCourses(activeRoute);
+    if ((event.key === null || event.key === listeningReviewKey(getAccountId()))
+      && ['courses', 'review'].includes(activeRoute?.view)) renderListeningReviews();
+    if ((event.key === null || event.key === remedial.key()) && activeRoute?.view === 'remedial') renderRemedial();
+    else if ((event.key === null || [dailyStorageKey(getAccountId()), contrastStorageKey(getAccountId())].includes(event.key))
+      && ['review', 'remedial'].includes(activeRoute?.view)) refreshDiagnosisRecovery();
+    else if ((event.key === null || event.key === speakingStorageKey(getAccountId())) && activeRoute?.view === 'courses') renderSpeakingReviews();
+    else if ((event.key === null || event.key === lessonWorkbookStorageKey(getAccountId())) && activeWorkbook()) studyController.refreshWorkbook?.();
+  });
+  window.addEventListener('jp-study-daily-materials-ready', () => {
+    if (['review', 'remedial'].includes(activeRoute?.view)) refreshDiagnosisRecovery();
+  });
+  window.addEventListener('jp-study-contrast-transfer-changed', ({ detail }) => {
+    if ((detail?.account || null) === (getAccountId() || null) && ['review', 'remedial'].includes(activeRoute?.view)) refreshDiagnosisRecovery();
+  });
+  window.addEventListener('focus', () => {
+    if (['review', 'remedial'].includes(activeRoute?.view)) refreshDiagnosisRecovery();
   });
   window.addEventListener('jp-study-reference-loaded', event => {
     if (activeRoute?.module !== 'grammar' || activeRoute.key !== event.detail) return;
@@ -755,25 +849,131 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
     }
   });
 
-  function save() {
-    try {
-      localStorage.setItem(REMEDIAL_KEY, JSON.stringify(session));
-    } catch {
-      storageAvailable = false;
+  function remedialReviewCards() {
+    return getDailyFlashcards ? getDailyFlashcards() ?? {} : getReviewProgress().cards;
+  }
+
+  async function getChallengeAudio(challenge, signal) {
+    const lesson = byKey.get(challenge.lesson);
+    const metadata = getIntermediateReadingLesson(challenge.lesson)?.listening;
+    if (!lesson || !metadata) return null;
+    const request = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+    const valid = data => data?.version === 1 && (data.lessonKey ?? data.key) === lesson.key && data.trackLabel === metadata.trackLabel;
+    let data;
+    const dialogueId = lesson.modules.listening.dialogueId || lesson.local?.listening?.dialogueId;
+    if (dialogueId) {
+      data = await privateFetch(assetUrl(dialogueId), 'application/json', request).then(response => response.json()).catch(() => null);
     }
+    if (!valid(data) && localPreview && !request.aborted) {
+      data = await privateFetch(`/__local/dialogue/${lesson.key}.json`, 'application/json', request).then(response => response.json()).catch(() => null);
+    }
+    if (!valid(data) && metadata.publicListening && !request.aborted) {
+      data = await fetch(metadata.publicListening, { cache:'no-cache', mode:'cors', credentials:'omit', signal:request })
+        .then(response => response.ok ? response.json() : null).catch(() => null);
+    }
+    if (!valid(data) || request.aborted) return null;
+    const question = data.part2?.sections?.flatMap(section => section.questions).find(item => item.id === challenge.sourceQuestion);
+    const [range] = listeningReplayRanges(lesson.key, data, question);
+    if (!range) return null;
+    const audioId = localPreview && lesson.local?.dialogueAudioId;
+    if (audioId) {
+      const response = await privateFetch(assetUrl(audioId), 'audio/', request).catch(() => null);
+      if (response && !request.aborted) return { range, url:URL.createObjectURL(await response.blob()) };
+    }
+    return metadata.url && !request.aborted ? { range, url:metadata.url } : null;
   }
 
   function renderCourses(route, position) {
+    daily.unmount();
+    challengeController?.dispose();
+    challengeController = undefined;
+    if (route.challenge) {
+      challengeController = mountIntermediateChallenge(coursesPanel, {
+        getAccountId, isReady:() => isWorkbookScopeReady?.() !== false, getAudio:getChallengeAudio
+      });
+      return;
+    }
     renderCoursesHome(coursesPanel, {
       catalog, byKey, recentEntries: recent.read(),
       year: route.year || position?.year,
-      lesson: position?.picked || route.lesson
+      lesson: position?.picked || route.lesson,
+      showDiscover: !route.year
     });
+    daily.mount(coursesPanel.querySelector('[data-daily]'));
+    mountDiscovery?.(coursesPanel, { daily });
+    if (!route.year) {
+      coursesPanel.querySelector('[data-daily]')?.insertAdjacentHTML('afterend', '<div data-listening-reviews></div><div data-speaking-reviews></div>');
+      renderListeningReviews();
+      renderSpeakingReviews();
+    }
   }
 
-  function start(options = {}) {
-    session = startSession(session, ensureBank(), { ...options, reviewCards: getReviewProgress().cards });
-    save();
+  function renderListeningReviews() {
+    const container = coursesPanel.querySelector('[data-listening-reviews]');
+    if (isWorkbookScopeReady?.() === false) {
+      container?.replaceChildren();
+      reviewListening?.replaceChildren();
+      return;
+    }
+    const records = listeningReviewLessons();
+    const weekly = weeklyListeningReview(records);
+    const weeklyText = `近 7 日聽力重訪 ${weekly.visited} 課${weekly.retried ? `，其中 ${weekly.retried} 課重聽重答` : ''}`;
+    const lessons = Object.entries(records)
+      .filter(([key, record]) => byKey.has(key) && Object.keys(record.questions).length)
+      .sort(([, a], [, b]) => b.updated - a.updated);
+    const row = ([key, record]) => {
+      const lesson = byKey.get(key);
+      const metadata = getIntermediateReadingLesson(key)?.listening || getY3IntermediateListeningMeta(key)?.listening;
+      const results = Object.values(record.questions);
+      const correct = results.filter(result => result === 'correct').length;
+      const reviewed = results.filter(result => result === 'retried').length;
+      const pending = results.filter(requiresListeningRetry).length;
+      const date = studyDay(new Date(record.updated));
+      const url = lessonUrl(key, 'listening');
+      return `<li><a href="${url}${pending ? '?mode=retry' : '?mode=activities'}"${pending ? ' data-listening-home-retry' : ''}>
+        ${html(lessonLabel(lesson))}${metadata?.title ? ` · <span lang="ja">${html(metadata.title)}</span>` : ''}${pending ? ' · 開始重聽' : ' · 查看課本活動'}</a>
+        <span><time datetime="${html(date)}">${html(date)}</time> · 課本活動已答 ${results.length} 題，答對 ${correct} 題${reviewed ? `，重聽後答對 ${reviewed} 題` : ''}，${pending} 題待重聽</span></li>`;
+    };
+    const expanded = container?.querySelector('details')?.open;
+    if (container) container.innerHTML = lessons.length ? `<section class="speaking-review-home" aria-label="課堂聽力紀錄">
+      <h2>課堂聽力紀錄</h2><p>${html(weeklyText)}</p><ul>${lessons.slice(0, 3).map(row).join('')}</ul>
+      ${lessons.length > 3 ? `<details${expanded ? ' open' : ''}><summary>較早的聽力紀錄（${lessons.length - 3} 課）</summary><ul>${lessons.slice(3).map(row).join('')}</ul></details>` : ''}
+    </section>` : '';
+    if (reviewListening) {
+      const open = reviewListening.querySelector('details')?.open;
+      const pending = lessons.reduce((total, [, record]) => total + Object.values(record.questions).filter(requiresListeningRetry).length, 0);
+      reviewListening.innerHTML = lessons.length ? `<details class="speaking-review-home"${open ? ' open' : ''}>
+        <summary>課堂聽力紀錄 · ${pending ? `${pending} 題待重聽` : `${lessons.length} 課已有紀錄`}</summary>
+        <p>${html(weeklyText)}</p>
+        <ul>${lessons.map(row).join('')}</ul>
+      </details>` : '';
+    }
+  }
+
+  function renderSpeakingReviews() {
+    const container = coursesPanel.querySelector('[data-speaking-reviews]');
+    if (!container) return;
+    const today = studyDay();
+    const lessons = Object.entries(readSpeakingReviews(() => window.localStorage, getAccountId()))
+      .filter(([key]) => byKey.has(key)).sort(([, a], [, b]) => a.due.localeCompare(b.due));
+    container.innerHTML = lessons.length ? `<section class="speaking-review-home" aria-label="口說重練">
+      <h2>口說重練</h2><ul>${lessons.map(([key, review]) => {
+        const lesson = byKey.get(key);
+        const title = getIntermediateReadingLesson(key)?.listening?.title;
+        return `<li><a href="${lessonUrl(key, 'listening')}?mode=application">重練第 ${lesson.lesson} 課${title ? ` · <span lang="ja">${html(title)}</span>` : ''}</a>
+          <span>${review.due <= today ? '可重練' : '已安排'} <time datetime="${html(review.due)}">${html(review.due)}</time> · ${review.missed.length} 個要點</span></li>`;
+      }).join('')}</ul></section>` : '';
+  }
+
+  async function start(options = {}, expected) {
+    const account = getAccountId();
+    const result = await remedial.update(state => startSession(state, ensureBank(), {
+      mode: 'practice', ...options, reviewCards: remedialReviewCards()
+    }), expected);
+    if (!result.applied || account !== getAccountId()) {
+      if (activeRoute?.view === 'remedial') renderRemedial();
+      return;
+    }
     if (parseCourseRoute(location.hash).view !== 'remedial') {
       location.hash = '/remedial';
     } else {
@@ -796,6 +996,11 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
       lessonContent.innerHTML = `<h1>找不到這課</h1>${backLink}`;
       return;
     }
+    const lessonQuestions = type === 'exercises' ? ensureBank().filter(q => q.lessonKey === lesson.key && !q.exerciseType) : [];
+    const startLessonExercises = (mode, trigger) => {
+      saveCoursePosition(trigger);
+      return start({ lessonKey: lesson.key, mode });
+    };
     if (isIntermediateReaderRoute(route) && type === 'reading') {
       lessonHeading.replaceChildren();
       lessonContent.replaceChildren();
@@ -809,6 +1014,9 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
         lesson,
         metadata: intermediateLesson,
         module: lesson.modules.listening,
+        getAccountId,
+        isListeningScopeReady: isWorkbookScopeReady,
+        initialTab: route.mode,
         assetUrl,
         privateFetch,
         openTools: () => document.querySelector('#open-tools-btn, [data-open-tools]')?.click() || document.querySelector('#tools-dialog')?.showModal?.(),
@@ -829,7 +1037,6 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
       const records = type === 'exercises' ? [] : items.filter(item => item.type === type && lessonKey(item) === lesson.key);
       const grammarRecords = type === 'exercises' ? items.filter(item => item.type === 'grammar' && lessonKey(item) === lesson.key) : [];
       const relatedRefs = type === 'grammar' ? references.filter(item => lessonKey(item) === lesson.key) : [];
-      const lessonQuestions = type === 'exercises' ? ensureBank().filter(q => q.lessonKey === lesson.key) : [];
       studyController = renderIntermediateStudy(lessonContent, {
         lesson,
         metadata: intermediateLesson,
@@ -840,7 +1047,16 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
         lessonQuestions,
         reviewProgress: getReviewProgress(),
         itemId: route.itemId,
+        getAccountId,
+        isWorkbookScopeReady,
+        getWorkbookScopeVersion: () => workbookScopeVersion,
+        queueLessonCards: {
+          read: id => daily.queueStatus(id, getAccountId()),
+          key: () => dailyStorageKey(getAccountId()),
+          add: (id, stillCurrent) => daily.setQueued(id, getAccountId(), true, stillCurrent)
+        },
         openReview,
+        startLessonExercises,
         openTools: () => document.querySelector('#open-tools-btn, [data-open-tools]')?.click() || document.querySelector('#tools-dialog')?.showModal?.(),
         savePosition: () => saveCoursePosition(),
         speak
@@ -853,6 +1069,7 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
       unifiedReadingController = renderUnifiedReading(lessonContent, {
         lesson,
         catalog,
+        extension: route.mode === 'extension',
         previousLesson: catalog[index - 1] || null,
         nextLesson: catalog[index + 1] || null,
         assetUrl,
@@ -884,6 +1101,9 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
           module: lesson.modules.listening,
           useY13Header: true,
           catalog,
+          getAccountId,
+          isListeningScopeReady: isWorkbookScopeReady,
+          initialTab: route.mode,
           assetUrl,
           privateFetch,
           openTools: () => document.querySelector('#open-tools-btn, [data-open-tools]')?.click() || document.querySelector('#tools-dialog')?.showModal?.(),
@@ -970,7 +1190,6 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
         ]);
       } : undefined;
 
-      if (type === 'exercises') ensureBank();
       studyController = renderY13Study(lessonContent, {
         lesson,
         catalog,
@@ -984,7 +1203,8 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
         openTools: () => document.querySelector('#open-tools-btn, [data-open-tools]')?.click() || document.querySelector('#tools-dialog')?.showModal?.(),
         savePosition: () => saveCoursePosition(),
         speak,
-        startLessonExercises: () => start({ lessonKey: lesson.key }),
+        startLessonExercises,
+        originalExerciseCount: lessonQuestions.length,
         localPreview,
         assetUrl,
         privateFetch,
@@ -1034,12 +1254,9 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
       return;
     }
     if (type === 'exercises') {
-      ensureBank();
-      content.innerHTML = `<article class="exercise-intro"><p class="content-origin">原創練習 · 可選題目 ${module.count} 題</p>
-        <p>作答後可查看繁中解說、教材例句與原課連結。</p>
-        <button class="course-primary" id="start-lesson-exercises" ${module.available ? '' : 'disabled'}>開始本課五題</button>
-        ${isIntermediateLesson(lesson) && lesson.reading ? `<p><a href="${lessonUrl(lesson.key, 'reading')}?mode=questions">做本課閱讀理解 →</a></p>` : ''}</article>`;
-      content.querySelector('button').addEventListener('click', () => start({ lessonKey: lesson.key }));
+      content.innerHTML = lessonExerciseChoices({ available: module.available, originalCount: lessonQuestions.length })
+        + (isIntermediateLesson(lesson) && lesson.reading ? `<p><a href="${lessonUrl(lesson.key, 'reading')}?mode=questions">做本課閱讀理解 →</a></p>` : '');
+      bindLessonExerciseLaunches(content, startLessonExercises);
       return;
     }
 
@@ -1110,112 +1327,277 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
     ]);
   }
 
-  function questionFeedback(question, answer, index) {
+  const remedialGradeText = answer => ({
+    recall: '獨立答中',
+    recognition: '看選項後答中',
+    incorrect: '選項答錯'
+  })[answer.kind] ?? (answer.correct ? '答對了' : '答錯');
+
+  const remedialMeaningOnly = (question, attempt) => question.id === 'context-v1-y4-l5-g005'
+    && matchesStudyAnswer(attempt, ['行きの', 'いきの', 'ゆきの', '香港行きの便']);
+
+  const remedialMeaningNote = '<p class="course-note"><b>意思相符、未用指定形式</b>「香港行きの便」是自然說法。這題練用表示方向的助詞加「の」，下次仍可重試這個形式。</p>';
+
+  function questionFeedback(question, answer, index, attempt) {
     const lesson = byKey.get(question.lessonKey);
     const source = lessonUrl(question.lessonKey, question.module, question.sourceId);
     const example = lessonUrl(question.lessonKey, question.exampleModule, question.exampleSourceId);
+    const model = questionOptionText(question, question.options.find(option => option.id === question.answerId));
+    const explanation = explanationFor(question);
+    const transfer = question.exerciseType ? `<p>${html(question.transfer
+      || `換一個人物或場合，用${question.module === 'grammar' ? '同一個句型' : '這個詞'}說一句自己的日文。`)}</p>` : '';
+    const evidence = `<blockquote class="feedback-example">${studyQuestionExampleHtml(question)}</blockquote>
+      ${transfer}<div class="feedback-links"><a href="${source}">回看 ${html(lessonLabel(lesson))} · ${MODULES[question.module]} →</a>
+      ${example === source ? '' : `<a href="${example}">查看教材例句 →</a>`}</div>`;
+    const next = `<button type="button" class="course-primary" id="next-question">${index === 4 ? '查看五題結果' : '下一題'}</button>`;
+    const selfCheck = '<button type="button" id="remedial-compare">我的原答意思相同</button>';
+    const selfChecked = '<p>已記下你的自評：原先的答案意思相同。</p>';
+    const typedAnswer = attempt ? `<p>你看選項前的答案：${html(attempt)}</p>` : '';
+    const meaningOnly = remedialMeaningOnly(question, attempt);
+    if (answer.kind === 'recall' || answer.kind === 'recognition') {
+      const recalled = answer.kind === 'recall';
+      const brief = explanation.match(/^.+?[。！？](?![」』])/u)?.[0] ?? explanation;
+      const rest = explanation.slice(brief.length).trim();
+      const difference = attempt && normalizeTyped(attempt) !== normalizeTyped(model);
+      return `<div class="question-feedback remedial-compact-feedback ${recalled ? 'remedial-recalled' : 'remedial-recognized'}">
+        <h3 id="question-feedback-title" tabindex="-1">${remedialGradeText(answer)} · <span data-grammar-context="answer">${html(recalled ? attempt || model : model)}</span></h3>
+        ${recalled ? '' : `${typedAnswer}${meaningOnly ? remedialMeaningNote : '<p class="course-note">待重試 · 下次先試獨立作答。</p>'}`}
+        ${feedbackExplanation(brief)}
+        <div class="remedial-feedback-actions">${next}${!recalled && attempt && !answer.selfChecked && !meaningOnly ? selfCheck : ''}</div>
+        ${!recalled && answer.selfChecked ? selfChecked : ''}
+        <details class="remedial-evidence"><summary>查看完整例句及教材來源</summary>
+          ${recalled && difference ? `<p>參考寫法：<span data-grammar-context="answer">${html(model)}</span></p>` : ''}
+          ${feedbackExplanation(rest)}${evidence}
+        </details>
+      </div>`;
+    }
     return `<div class="question-feedback" ${answer.correct ? '' : 'data-incorrect'}>
-      <h3 id="question-feedback-title" tabindex="-1">${answer.correct ? '答對了' : '正確答案'} · <span data-grammar-context="answer">${html(question.options.find(option => option.id === question.answerId).text)}</span></h3>
-      <p data-grammar-context="feedback">${html(question.explanationZh)}</p>
-      <blockquote class="feedback-example"><p lang="ja" data-grammar-context="example" data-grammar-source-id="${html(question.exampleSourceId)}">${html(question.example.ja)}</p><p>${html(question.example.zh)}</p></blockquote>
-      <div class="feedback-links"><a href="${source}">回看 ${html(lessonLabel(lesson))} · ${MODULES[question.module]} →</a>
-      ${example === source ? '' : `<a href="${example}">查看教材例句 →</a>`}</div>
-      <button type="button" class="course-primary" id="next-question">${index === 4 ? '查看五題結果' : '下一題'}</button>
+      <h3 id="question-feedback-title" tabindex="-1">${remedialGradeText(answer)}</h3>
+      <p>參考答案：<span data-grammar-context="answer">${html(model)}</span></p>
+      ${typedAnswer}
+      ${answer.kind && answer.kind !== 'recall' ? `<p>這題會留在補弱名單，下次再試獨立作答。</p>
+        ${attempt ? (meaningOnly ? remedialMeaningNote : answer.selfChecked ? selfChecked
+          : `<p>如果你的答案只是寫法不同，請對照意思，再記下自評。</p>${selfCheck}`) : ''}` : ''}
+      ${feedbackExplanation(explanation)}${evidence}${next}
     </div>`;
+  }
+
+  function renderContrastRecovery() {
+    if (isWorkbookScopeReady?.() === false) return '';
+    const account = getAccountId();
+    const today = studyDay();
+    const tomorrow = addStudyDays(today, 1);
+    const records = createContrastReview(contrastScope(account)).pending();
+    const dates = date => date <= today ? '今日可重練' : date === tomorrow ? '明日重練'
+      : `${Number(date.slice(5, 7))} 月 ${Number(date.slice(8))} 日重練`;
+    const entries = contrastTrails.flatMap(trail => {
+      const questions = trail.questions.flatMap(({ id }, index) => {
+        const due = records[trail.id]?.[id];
+        return due ? [{ due, label: `${trail.forms} · 第 ${index + 1} 題`,
+          href: `#/courses?trail=${trail.id}&question=${encodeURIComponent(id)}` }] : [];
+      });
+      if (!questions.length) return [];
+      questions.sort((a, b) => a.due.localeCompare(b.due));
+      const { due, href } = questions[0];
+      return [{ due, href, label: trail.forms, action: questions.length > 1 ? '先練 1 題' : '再辨析',
+        scope: [...new Set(contrastSummaryCues[trail.id]?.map(([, label]) => label))].sort().join('、'),
+        timing: `${dates(due)} ${questions.filter(question => question.due === due || due <= today && question.due <= today).length} 題`, more: questions }];
+    });
+    const transfers = readContrastTransferQueue(account).map(({ due, href, label }) => ({
+      due, href, label: 'たら · 情境試答', detailLabel: label, action: '再試說法', timing: dates(due), more: []
+    }));
+    const pending = [...entries, ...transfers].sort((a, b) => a.due.localeCompare(b.due));
+    if (!pending.length) return '';
+    const first = pending[0];
+    const other = [...first.more.slice(1), ...pending.slice(1).flatMap(entry => entry.more.length ? entry.more : [entry])];
+    const otherLabel = `其他 ${other.length} ${other.some(entry => entry.detailLabel) ? '項' : '題'}`;
+    const link = (href, copy, extra = '') => `<a href="${html(href)}" data-review-trail-link ${extra}>${copy}</a>`;
+    return `<div class="review-contrast-pending">${link(first.href,
+      `<span><strong>${html(first.label)}</strong><small>${html(first.timing)}</small></span><b>${first.action} <span aria-hidden="true">→</span></b>`,
+      'class="review-recovery-link"')}${other.length ? `<details><summary>${otherLabel}</summary><ul>
+        ${first.scope ? `<li class="review-contrast-scope">辨析範圍：${html(first.scope)}</li>` : ''}${other.map(entry =>
+        `<li>${link(entry.href, `<b>${html(entry.detailLabel || entry.label)}</b><small>${html(dates(entry.due))}</small>`)}</li>`).join('')}</ul></details>` : ''}</div>`;
+  }
+
+  function refreshDiagnosisRecovery() {
+    const inReview = activeRoute?.view === 'review';
+    const region = inReview ? reviewRecovery : remedialPanel.querySelector('[data-remedial-recovery]');
+    if (!region) return;
+    const recovery = daily.diagnosisRecovery(getAccountId());
+    const href = '#/courses?daily=diagnosis-recovery';
+    let output = '';
+    if (recovery) {
+      const status = `${recovery.count} 項${recovery.resume ? '未完成' : '待重練'}`;
+      const title = recovery.formOnly ? '程度檢查 · 指定句型' : '程度檢查錯題';
+      if (inReview) output = `<a id="review-diagnosis-recovery" class="review-recovery-link" data-review-daily-link href="${href}">
+        <span><strong>${title}</strong><small>${status}</small></span><b>${recovery.resume ? '繼續重練' : recovery.formOnly ? '重練句型' : '重練抽查題'} <span aria-hidden="true">→</span></b></a>`;
+      else {
+        output = `<section class="remedial-recovery-list" aria-labelledby="remedial-recovery-title">
+          <h2 id="remedial-recovery-title">${title} <small>${status}</small></h2>
+          <ul>${recovery.items.map(({ skill, lesson }) => `<li><b>${html(skill)}</b>${lesson ? `<small>${html(lesson)}</small>` : ''}</li>`).join('')}</ul>
+          <a id="remedial-diagnosis-recovery" data-remedial-daily-link class="course-primary" href="${href}">${recovery.actionLabel} <span aria-hidden="true">→</span></a></section>`;
+      }
+    }
+    output += renderContrastRecovery();
+    region.hidden = !output;
+    if (region.innerHTML !== output) region.innerHTML = output;
   }
 
   function renderRemedial() {
     ensureBank();
-    let active = session.session;
-    if (active && !active.ids.every(id => questionsById.has(id))) {
-      session = { ...session, session: null };
-      save();
-      active = null;
-    }
+    const snapshot = remedial.read();
+    const session = snapshot.state;
+    const active = session.session?.ids.every(id => questionsById.has(id)) ? session.session : null;
     const heading = `<div class="pillar-switcher" role="navigation" aria-label="溫習功能切換">
       <button type="button" data-sub-view="review">閃卡溫習</button>
       <button type="button" class="active" data-sub-view="remedial" aria-current="page">五題補弱</button>
     </div><header class="course-heading"><p class="eyebrow">原創練習 · AI 輔助</p>
-      <h1>五題快速補弱</h1></header>`;
+      <h1 tabindex="-1">五題快速補弱</h1></header>`;
     const wrongCount = Object.keys(session.wrong).filter(id => questionsById.has(id)).length;
+    const reviewCards = remedialReviewCards();
+    const hasReviewFault = bank.some(({ sourceId }) => reviewCards[sourceId]?.status === 'incorrect'
+      && session.correctedCards[sourceId] !== (reviewCards[sourceId].lastReviewed || ''));
     if (!active || active.finished) {
+      const grades = Object.values(active?.answers ?? {});
+      const count = kind => grades.filter(grade => grade.kind === kind).length;
+      const tracked = grades.filter(grade => grade.kind).length;
+      const previousGrades = grades.length - tracked;
       const results = active?.finished ? `<article class="remedial-result"><h2 tabindex="-1">完成五題</h2>
-        <p><b>${Object.values(active.answers).filter(answer => answer.correct).length} / 5</b> 答對</p>
+        ${tracked ? `<p><b>獨立答中 ${count('recall')} 題</b> · 看選項後答中 ${count('recognition')} 題 · 選項答錯 ${count('incorrect')} 題${previousGrades ? ` · 舊記錄 ${previousGrades} 題` : ''}</p>`
+          : `<p><b>${grades.filter(answer => answer.correct).length} / 5</b> 答對</p>`}
+        ${active.lessonKey && grades.some(grade => grade.kind && grade.kind !== 'recall')
+          ? '<button type="button" id="retry-lesson-recall">重試本課未能獨立答中的題目</button>' : ''}
         <ol>${active.ids.map(id => {
-          const question = questionsById.get(id);
-          return `<li data-grammar-lesson-key="${question.lessonKey}" data-grammar-source-id="${html(question.sourceId)}">${active.answers[id].correct ? '答對' : '答錯'} · <span data-grammar-context="question">${html(question.prompt)}</span>
-          <p>正確答案 · <span data-grammar-context="answer">${html(question.options.find(option => option.id === question.answerId)?.text)}</span></p>
-          <p data-grammar-context="feedback">${html(question.explanationZh)}</p>
-            <p lang="ja" data-grammar-context="example" data-grammar-source-id="${html(question.exampleSourceId)}">${html(question.example.ja)}</p>
-            <p>${html(question.example.zh)}</p>
+          const question = sessionQuestion(questionsById.get(id), active);
+          const grade = active.answers[id];
+          const meaningOnly = remedialMeaningOnly(question, active.attempts?.[id]);
+          return `<li data-grammar-lesson-key="${question.lessonKey}" data-grammar-source-id="${html(question.sourceId)}">${remedialGradeText(grade)}${meaningOnly ? '（意思相符、指定形式待重試）' : grade.selfChecked ? '（自評原答意思相同）' : ''} · <span data-grammar-context="question">${html(questionPromptText(question))}</span>
+          <p>正確答案 · <span data-grammar-context="answer">${html(questionOptionText(question, question.options.find(option => option.id === question.answerId)))}</span></p>
+          ${feedbackExplanation(explanationFor(question))}
+          ${studyQuestionExampleHtml(question)}
           <a href="${lessonUrl(question.lessonKey, question.module, question.sourceId)}">${html(lessonLabel(byKey.get(question.lessonKey)))}</a></li>`;
         }).join('')}</ol></article>` : '';
-      remedialPanel.innerHTML = `${heading}${results}<div class="remedial-start">
+      remedialPanel.innerHTML = `${heading}${active?.lessonKey ? '' : '<div data-remedial-recovery hidden></div>'}${results}<div class="remedial-start">
         <h2>選擇練習方式</h2>
         <button type="button" class="course-primary" id="start-quick">開始跨學年五題</button>
-        <button type="button" id="start-wrong">跨學年錯題優先</button>
-        <p>原創錯題 ${wrongCount} 題 · 已完成 ${session.completed} 組</p>
-        <p class="course-note">錯題優先會參考溫習卡及原創題的答錯紀錄。少於五題時會加入標示為「補充溫習」的題目。</p>
+        ${wrongCount || hasReviewFault ? '<button type="button" id="start-wrong">跨學年補弱題優先</button>' : ''}
+        <button type="button" id="start-original">用原有選擇題練習${active?.lessonKey ? '（本課）' : ''}</button>
+        <p>五題補弱錯題 ${wrongCount} 題 · 已完成 ${session.completed} 組</p>
+        <p class="course-note">補弱會優先重試未能獨立答中的題目，亦會參考答錯的溫習卡。少於五題時會加上補充溫習。</p>
       </div>${closeNote}`;
       if (active?.finished) updatePracticeGrammar(remedialPanel, null, '[data-grammar-context]', {
         keyFor: element => element.closest('[data-grammar-lesson-key]')?.dataset.grammarLessonKey,
         toggleHost: remedialPanel.querySelector('.remedial-result')
       });
       else clearPracticeGrammar(remedialPanel);
-      remedialPanel.querySelector('#start-quick').addEventListener('click', () => start());
-      remedialPanel.querySelector('#start-wrong').addEventListener('click', () => start({ wrongOnly: true }));
+      remedialPanel.querySelector('#start-quick').addEventListener('click', () => start({}, snapshot));
+      remedialPanel.querySelector('#start-wrong')?.addEventListener('click', () => start({ wrongOnly: true }, snapshot));
+      remedialPanel.querySelector('#retry-lesson-recall')?.addEventListener('click',
+        () => start({ wrongOnly: true, lessonKey: active.lessonKey }, snapshot));
+      remedialPanel.querySelector('#start-original').addEventListener('click',
+        () => start({ mode: 'original', lessonKey: active?.lessonKey }, snapshot));
     } else {
-      const question = questionsById.get(active.ids[active.index]);
+      const question = sessionQuestion(questionsById.get(active.ids[active.index]), active);
       const answer = active.answers[question.id];
       const lesson = byKey.get(question.lessonKey);
+      const revealed = answer || active.mode !== 'practice' || Object.hasOwn(active.attempts, question.id);
+      const contextual = Boolean(question.exerciseType);
       const kind = active.supplementIds.includes(question.id) ? '補充溫習' : active.wrongOnly ? '錯題重試' : '原創題';
       remedialPanel.innerHTML = `${heading}<article class="remedial-card">
         <div class="remedial-meta"><b>第 ${active.index + 1} / 5 題</b><span>${kind}</span></div>
         <p>${html(lessonLabel(lesson))} · ${MODULES[question.module]}</p>
-        <h2 id="question-prompt" tabindex="-1" data-grammar-context="question">${html(question.prompt)}</h2>
+        <h2 id="question-prompt" tabindex="-1" data-grammar-context="question"${contextual ? ' lang="ja"' : ''}>${html(contextual ? question.sentence : questionPromptText(question))}</h2>
+        ${contextual ? `<p>${html(question.cue)}</p>` : ''}
+        ${revealed ? (answer?.kind === 'recall' || answer?.kind === 'recognition' ? '' : `${answer ? '' : remedialMeaningOnly(question, active.attempts?.[question.id])
+          ? remedialMeaningNote : '<p class="course-note">現在看選項作答。答中後，這題仍會留待獨立重試。</p>'}
         <div class="question-options" role="group" aria-labelledby="question-prompt">${question.options.map(option => {
           const type = !answer ? '' : option.id === question.answerId ? 'option-correct' : option.id === answer.answerId ? 'option-wrong' : '';
           if (answer && isIntermediateLesson(lesson)) {
-            return `<div class="question-option-reviewed ${type}"><span data-grammar-context="answer">${html(option.text)}</span>
+            return `<div class="question-option-reviewed ${type}"><span data-grammar-context="answer">${html(questionOptionText(question, option))}</span>
               ${type === 'option-correct' ? ' ✓' : ''}</div>`;
           }
-          return `<button type="button" data-answer="${option.id}" ${answer ? 'disabled' : ''} class="${type}">${html(option.text)}
+          return `<button type="button" data-answer="${option.id}" ${answer ? 'disabled' : ''} class="${type}">${html(questionOptionText(question, option))}
             ${type === 'option-correct' ? ' ✓' : ''}</button>`;
-        }).join('')}</div>
-        ${answer ? questionFeedback(question, answer, active.index) : ''}
+        }).join('')}</div>`) : `<form id="remedial-attempt">
+          <p><label for="remedial-recall">${contextual ? '先寫出空格應填的日文。' : '先寫下答案。'}${question.blankCount > 1 ? '不同答案可用斜線或空格分開。' : ''}</label></p>
+          <textarea id="remedial-recall" rows="2" maxlength="300" spellcheck="false"></textarea>
+          <button type="submit" class="course-primary" id="check-remedial-recall">核對答案</button>
+          <button type="submit" id="reveal-remedial-options">顯示選項</button>
+          <p class="course-note">寫法符合參考答案會計作獨立答中。其他寫法可在解說中對照意思。</p>
+        </form>`}
+        ${answer ? questionFeedback(question, answer, active.index, active.attempts?.[question.id]) : ''}
       </article>
       <button type="button" id="new-remedial-session">另開一組跨年五題</button>${closeNote}`;
       if (answer) updatePracticeGrammar(remedialPanel, question.lessonKey, '[data-grammar-context]', {
         toggleHost: remedialPanel.querySelector('.remedial-card'), sourceId: question.sourceId
       });
       else clearPracticeGrammar(remedialPanel);
-      remedialPanel.querySelectorAll('[data-answer]').forEach(button => button.addEventListener('click', () => {
-        session = submitAnswer(session, ensureBank(), button.dataset.answer, getReviewProgress().cards);
-        save();
+      const practiceAccount = getAccountId();
+      function gradeAndRender(result, focus) {
+        const grade = result.state.session?.answers[question.id];
+        if (result.applied && grade && practiceAccount === getAccountId()) {
+          window.dispatchEvent(new CustomEvent('jp-study-remedial-attempt', {
+            detail: { account: practiceAccount, sourceId: question.sourceId, questionId: question.id, at: Date.now() }
+          }));
+        }
+        if (result.applied && grade && practiceAccount === getAccountId()
+          && (grade.kind !== 'recognition' || active.mode === 'practice')) {
+          window.dispatchEvent(new CustomEvent('jp-study-daily-remedial-grade', {
+            detail: { account: practiceAccount, sourceId: question.sourceId, questionId: question.id, correct: grade.kind === 'recall', at: Date.now(),
+              hint: clarifiedSourceExample(question.exampleSourceId, question.example)?.ja }
+          }));
+        }
+        if (activeRoute?.view !== 'remedial' || practiceAccount !== getAccountId()) return;
         renderRemedial();
-        remedialPanel.querySelector('#question-feedback-title')?.focus();
-      }));
-      remedialPanel.querySelector('#next-question')?.addEventListener('click', () => {
-        session = nextQuestion(session);
-        save();
-        renderRemedial();
-        remedialPanel.querySelector('#question-prompt, .remedial-result h2')?.focus();
+        if (result.applied) remedialPanel.querySelector(grade ? '#question-feedback-title' : focus)?.focus();
+        if (result.applied && (grade?.kind === 'recall' || grade?.kind === 'recognition')) {
+          remedialPanel.querySelector('#next-question')?.scrollIntoView({ block: 'nearest' });
+        }
+      }
+      remedialPanel.querySelector('#remedial-attempt')?.addEventListener('submit', async event => {
+        event.preventDefault();
+        const input = event.target.querySelector('#remedial-recall');
+        if (!input.value.trim() && event.submitter?.id === 'check-remedial-recall') return input.focus();
+        const result = await remedial.update(state => submitRecall(state, ensureBank(), input.value, remedialReviewCards()), snapshot);
+        gradeAndRender(result, '[data-answer]');
       });
-      remedialPanel.querySelector('#new-remedial-session').addEventListener('click', () => start());
+      remedialPanel.querySelectorAll('[data-answer]').forEach(button => button.addEventListener('click', async () => {
+        const result = await remedial.update(state => submitAnswer(state, ensureBank(), button.dataset.answer,
+          remedialReviewCards(), { recallRequired: true }), snapshot);
+        gradeAndRender(result);
+      }));
+      remedialPanel.querySelector('#remedial-compare')?.addEventListener('click', async () => {
+        const result = await remedial.update(confirmRemedialComparison, snapshot);
+        if (activeRoute?.view !== 'remedial' || practiceAccount !== getAccountId()) return;
+        renderRemedial();
+        if (result.applied) remedialPanel.querySelector('#question-feedback-title')?.focus();
+      });
+      remedialPanel.querySelector('#next-question')?.addEventListener('click', async () => {
+        const result = await remedial.update(nextQuestion, snapshot);
+        if (activeRoute?.view !== 'remedial' || practiceAccount !== getAccountId()) return;
+        renderRemedial();
+        if (result.applied) remedialPanel.querySelector('#question-prompt, .remedial-result h2')?.focus();
+      });
+      remedialPanel.querySelector('#new-remedial-session').addEventListener('click', () => start({}, snapshot));
     }
-    remedialPanel.querySelector('#remedial-storage-status').textContent = storageAvailable
+    refreshDiagnosisRecovery();
+    remedialPanel.querySelector('#remedial-storage-status').textContent = snapshot.available
       ? '補弱練習進度儲存在此瀏覽器。' : '瀏覽器未能儲存補弱進度，重新載入後可能遺失。';
   }
 
   async function navigate() {
     clearPracticeGrammar(remedialPanel);
     const route = parseCourseRoute(location.hash);
+    if (route.view === 'courses') route.challenge = new URLSearchParams(location.hash.split('?')[1]).get('challenge') === 'intermediate';
+    if (route.view !== 'courses') daily.unmount();
     const previous = activeRoute;
     const token = ++renderToken;
     practiceController?.stop();
     practiceController = undefined;
     listeningController?.dispose();
     listeningController = undefined;
+    challengeController?.dispose();
+    challengeController = undefined;
     unifiedReadingController?.dispose();
     unifiedReadingController = undefined;
     studyController?.dispose();
@@ -1237,7 +1619,7 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
     switchView(view, { route: false, lesson: byKey.get(route.key), preserveScroll: preserveEarlyReader });
     if (view === 'courses') {
       renderCourses(route, position);
-      if (position) {
+      if (position && !route.challenge) {
         const link = [...coursesPanel.querySelectorAll('a')].find(link => link.getAttribute('href') === position.link
           && link.closest('[data-course-nav]')?.dataset.courseNav === position.linkSection
           && link.dataset.courseFocus === position.linkKind);
@@ -1254,25 +1636,65 @@ export async function initialiseCourseApp({ manifest, items, references, switchV
       }
     }
     if (view === 'library') restoreLibrary(route, position);
+    if (view === 'review') { renderListeningReviews(); refreshDiagnosisRecovery(); }
     if (view === 'remedial') renderRemedial();
+    if (contrastReturn?.url === location.href) {
+      const { href, account, scroll } = contrastReturn;
+      contrastReturn = undefined;
+      if (account === getAccountId()) requestAnimationFrame(() => {
+        if (token !== renderToken || account !== getAccountId()) return;
+        const panel = view === 'review' ? reviewRecovery : remedialPanel;
+        const target = [...(panel?.querySelectorAll('[data-review-trail-link]') || [])].find(link => link.href === href);
+        const details = target?.closest('details');
+        if (details) details.open = true;
+        window.scrollTo(0, scroll);
+        (target || document.querySelector(`#${view}-view [aria-current="page"]`))?.focus({ preventScroll: true });
+      });
+    }
     if (route.view === 'lesson') {
       const pageAnchor = route.module === 'reading' && getIntermediateReadingLesson(route.key)?.pages
         .some(page => `p-${page.page}` === route.itemId) ? route.itemId : null;
-      const anchor = resume || position?.readerPosition || pageAnchor;
+      const extensionAnchor = route.module === 'reading' && route.mode === 'extension'
+        && /^paragraph\d+$/.test(route.itemId) ? route.itemId : null;
+      const anchor = resume || extensionAnchor || position?.readerPosition || pageAnchor;
       rememberLesson(route, anchor || null);
       const target = await renderLesson(route);
-      if (anchor) await readerReady;
+      if (extensionAnchor) await unifiedReadingController?.ready;
+      else if (anchor) await readerReady;
       if (token !== renderToken) return;
       if (preserveEarlyReader && !position && !anchor) return;
       if (anchor) {
         const readerTarget = [...lessonPanel.querySelectorAll('[data-sentence-id], [data-block-id], [data-reading-position]')]
           .find(node => node.getClientRects().length
             && (node.dataset.sentenceId === anchor || node.dataset.blockId === anchor || node.dataset.readingPosition === anchor));
-        if (readerTarget) readerTarget.scrollIntoView({ block: 'start' });
+        if (readerTarget) {
+          if (extensionAnchor) readerTarget.focus({ preventScroll: true });
+          readerTarget.scrollIntoView({ block: 'start' });
+        }
         else if (position) window.scrollTo(0, position.scroll);
       } else if (position) {
-        target?.focus({ preventScroll: true });
-        window.scrollTo(0, position.scroll);
+        const exercise = position.exerciseFocus
+          ? [...lessonPanel.querySelectorAll('[data-lesson-exercise-launch]')].find(button => button.dataset.lessonExerciseLaunch === position.exerciseFocus)
+          : null;
+        const grammarFocus = position.grammarFocus;
+        const grammarLink = grammarFocus && document.getElementById(grammarFocus.card)
+          ?.querySelectorAll('[data-lesson-grammar-link]')[grammarFocus.link];
+        const setup = exercise?.closest('details');
+        if (setup) setup.open = true;
+        (exercise || grammarLink || target)?.focus({ preventScroll: true });
+        if (grammarLink && Number.isFinite(grammarFocus.top)) {
+          const bounds = grammarLink.getBoundingClientRect();
+          const bottomSpace = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 16;
+          const toolBar = lessonPanel.querySelector('.jpy5-grammar-tools');
+          const topSpace = toolBar && getComputedStyle(toolBar).position === 'sticky' ? toolBar.offsetHeight + 8 : 8;
+          const top = Math.max(topSpace, Math.min(grammarFocus.top, innerHeight - bounds.height - bottomSpace));
+          window.scrollTo({ top: window.scrollY + bounds.top - top, behavior: 'instant' });
+        } else window.scrollTo(0, position.scroll);
+      } else if (route.module === 'grammar' && route.itemId && target?.id === `source-${route.itemId}`) {
+        if (!studyController?.focusGrammarItem?.(target.id)) {
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: 'start', behavior: 'instant' });
+        }
       } else target?.focus();
     }
     if (route.view === 'missing') {

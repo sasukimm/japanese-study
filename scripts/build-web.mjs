@@ -5,12 +5,17 @@ import { intermediateReadingLessons, publicIntermediateReaders } from '../src/in
 import { lessonKey } from '../src/course-catalog.mjs';
 import { beginnerDialogueUrl, getY3IntermediateListeningMeta } from '../src/y13-study.mjs';
 import { Y3_TTRW_READING_AUDIO } from '../src/unified-reading.mjs';
+import { publicVocabularyContextIndex } from './build-vocabulary-contexts.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const target = ['es2020', 'safari16.4'];
 const options = { target, charset: 'utf8', minify: true, legalComments: 'none' };
-const stylesheets = ['styles.css', 'src/lesson-reader.css', 'src/reading-practice.css', 'src/jpy5-pilot.css', 'src/y13-study.css', 'src/grammar-notes.css'];
+const stylesheets = [
+  'styles.css', 'src/lesson-reader.css', 'src/reading-practice.css', 'src/jpy5-pilot.css',
+  'src/y13-study.css', 'src/grammar-notes.css', 'src/journey.css', 'src/daily.css', 'src/discover.css'
+];
 const readSource = async path => (await readFile(resolve(root, path), 'utf8')).replaceAll('\r\n', '\n');
+const vocabularyContextIndex = publicVocabularyContextIndex(JSON.parse(await readSource('data/course-boot.json')));
 const bundleScript = build({
   ...options,
   absWorkingDir: root,
@@ -20,6 +25,21 @@ const bundleScript = build({
   platform: 'browser',
   write: false,
   plugins: [{
+    name: 'public-vocabulary-contexts',
+    setup(context) {
+      context.onResolve({ filter: /^\.\/daily-context-index\.mjs$/ }, () => ({
+        path: 'daily-context-index', namespace: 'public-vocabulary-contexts'
+      }));
+      context.onLoad({ filter: /.*/, namespace: 'public-vocabulary-contexts' }, () => ({
+        resolveDir: resolve(root, 'src'),
+        contents: `import { readVocabularyContextIndex } from './daily-context.mjs';
+          const index = ${JSON.stringify(vocabularyContextIndex)};
+          export function resolveVocabularyContexts(...args) {
+            return readVocabularyContextIndex(index, ...args);
+          }`
+      }));
+    }
+  }, {
     name: 'versioned-module-imports',
     setup(context) {
       context.onResolve({ filter: /^\.\.?\/.*\?v=/ }, args => ({

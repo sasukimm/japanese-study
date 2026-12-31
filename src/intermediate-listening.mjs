@@ -6,10 +6,15 @@ import { hiraganaReading } from './lesson-reader.mjs';
 import { escapeHtml as html } from './study-content.mjs';
 import { renderY13Header } from './y13-study.mjs';
 import { showRecordingError } from './recording-status.mjs';
+import { createListeningOrder, readListeningAnswers, writeListeningAnswers } from './listening-order.mjs';
+import { listeningApplication } from './listening-applications.mjs';
+import { mountListeningApplication } from './listening-roleplay.mjs';
+import { mountListeningReview } from './listening-review.mjs';
+import { listeningReplayRanges } from './listening-replay-ranges.mjs';
+import { readListeningReview, requiresListeningRetry, updateListeningReview } from './listening-review-store.mjs';
 
 const TEXT_SIZE_KEY = 'jp-study-intermediate-reader-text-size-v1';
 const STAR_KEY_PREFIX = 'jp-study-listening-stars-v1:';
-const ANSWERS_KEY_PREFIX = 'jp-study-listening-answers-v1:';
 
 function matchingDialogue(value, key) {
   return value?.version === 1 && (value.lessonKey ?? value.key) === key
@@ -81,26 +86,7 @@ function writeStars(lessonKey, stars) {
   try { localStorage.setItem(STAR_KEY_PREFIX + lessonKey, JSON.stringify([...stars])); } catch {}
 }
 
-function readListeningAnswers(lessonKey) {
-  try {
-    const raw = JSON.parse(localStorage.getItem(ANSWERS_KEY_PREFIX + lessonKey) || '{}');
-    const map = new Map();
-    if (raw && typeof raw === 'object') {
-      for (const [k, v] of Object.entries(raw)) {
-        if (Number.isInteger(v)) map.set(k, v);
-      }
-    }
-    return map;
-  } catch {
-    return new Map();
-  }
-}
-
-function writeListeningAnswers(lessonKey, map) {
-  try {
-    localStorage.setItem(ANSWERS_KEY_PREFIX + lessonKey, JSON.stringify(Object.fromEntries(map)));
-  } catch {}
-}
+const activityQuestions = data => (data?.part2?.sections || []).flatMap(section => section.questions);
 
 function fmtTime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -223,7 +209,8 @@ export function renderIntermediateListening(host, options) {
   let size = readSavedSize();
   const peekedLines = new Set();
   const stars = readStars(key);
-  const answers = new Map();
+  const answers = readListeningAnswers(key);
+  const order = createListeningOrder(key);
   let data = null;
 
   const root = host.ownerDocument.createElement('section');
@@ -912,15 +899,15 @@ export function renderIntermediateListening(host, options) {
         return `<article class="listening-quiz-card">
           <p class="listening-quiz-prompt"${chosen !== null ? ' data-grammar-context="listening-question"' : ''}>${html(q.prompt)}</p>
           <div class="listening-quiz-options">
-            ${q.options.map((opt, idx) => {
+            ${order.choices(q).map(({text, index}) => {
               let cls = 'listening-quiz-opt';
               if (chosen !== null) {
-                if (idx === q.answer) cls += ' is-correct';
-                else if (idx === chosen) cls += ' is-wrong';
+                if (index === q.answer) cls += ' is-correct';
+                else if (index === chosen) cls += ' is-wrong';
               }
               return chosen !== null
-                ? `<div class="${cls}" data-grammar-context="listening-choice">${html(opt)}</div>`
-                : `<button type="button" class="${cls}" data-quiz-q="${html(q.id)}" data-quiz-opt="${idx}">${html(opt)}</button>`;
+                ? `<div class="${cls}" data-grammar-context="listening-choice">${html(text)}</div>`
+                : `<button type="button" class="${cls}" data-quiz-q="${html(q.id)}" data-quiz-opt="${index}">${html(text)}</button>`;
             }).join('')}
           </div>
           ${chosen !== null ? `<p class="listening-quiz-explain ${chosen === q.answer ? 'is-ok' : 'is-bad'}">
@@ -935,12 +922,15 @@ export function renderIntermediateListening(host, options) {
   listen(panelPart2, 'click', event => {
     if (event.target.closest('[data-reset-part2]')) {
       answers.clear();
+      writeListeningAnswers(key, answers);
+      order.reset(activityQuestions(data));
       renderPart2Panel();
       return;
     }
     const optBtn = event.target.closest('[data-quiz-q]');
     if (!optBtn) return;
     answers.set(optBtn.dataset.quizQ, Number(optBtn.dataset.quizOpt));
+    writeListeningAnswers(key, answers);
     renderPart2Panel();
   });
 
@@ -1043,6 +1033,7 @@ export function renderIntermediateListening(host, options) {
       return;
     }
     data = normaliseListening(loaded);
+    order.load(activityQuestions(data), answers);
     statusEl.hidden = true;
     pillsEl.hidden = false;
     dialogueEl.hidden = false;
@@ -1085,7 +1076,10 @@ function renderJpy5PilotListening(host, {
   getRate,
   localPreview = false,
   useY13Header = false,
-  catalog = []
+  catalog = [],
+  getAccountId,
+  isListeningScopeReady = () => true,
+  initialTab
 }) {
   const { key, course, lesson: lessonNumber, previousKey, nextKey } = metadata;
   const listeningMeta = metadata.listening;
@@ -1101,11 +1095,15 @@ function renderJpy5PilotListening(host, {
   let showFurigana = true;
   let showAllTrans = false;
   let showUnderlines = true;
-  let activeTab = 'dialogue'; // 'dialogue' | 'activities' | 'focus'
+  let activeTab = 'dialogue';
   const peekedLines = new Set();
   const stars = readStars(key);
   const answers = readListeningAnswers(key);
+  const order = createListeningOrder(key);
   let data = null;
+  let application = null;
+  let review = null;
+  let regularPanesReady = false;
   let dirCtrl = null;
   let activeModalFocusId = null;
 
@@ -1125,6 +1123,8 @@ function renderJpy5PilotListening(host, {
       <summary>更多練習</summary>
       <div class="jpy5-more-dropdown" role="group" aria-label="更多聽力練習">
         <button type="button" data-listen-tab="focus" aria-pressed="false">重點句子</button>
+        <button type="button" data-listen-tab="application" aria-pressed="false" hidden>情境口說</button>
+        <button type="button" data-listen-tab="retry" aria-pressed="false" hidden>聽力重聽</button>
       </div>
     </details>
   </nav>
@@ -1151,6 +1151,15 @@ function renderJpy5PilotListening(host, {
 
   <section class="jpy5-workbook" data-listen-pane="focus" aria-label="重點句子" hidden>
     <div data-listen-focus></div>
+  </section>
+
+  <section class="jpy5-workbook listening-application" data-listen-pane="application" aria-label="情境口說" hidden>
+    <div data-listen-application></div>
+  </section>
+
+  <section class="jpy5-workbook" data-listen-pane="retry" aria-label="課堂聽力重聽" hidden>
+    <h2 tabindex="-1" data-listening-retry-title>課堂聽力重聽</h2>
+    <p data-listening-retry-loading role="status">正在載入課本活動…</p>
   </section>
 
   <footer class="jpy5-bottom-footer">
@@ -1211,6 +1220,8 @@ function renderJpy5PilotListening(host, {
   const activitiesPane = find('[data-listen-pane="activities"]');
   const activitiesEl = find('[data-listen-activities]');
   const focusEl = find('[data-listen-focus]');
+  const applicationEl = find('[data-listen-application]');
+  const reviewEl = find('[data-listen-pane="retry"]');
   const moreDetails = find('[data-listen-more]');
   const sourceNoteEl = find('[data-listening-source-note]');
   const focusDialog = find('[data-focus-dialog]');
@@ -1236,6 +1247,28 @@ function renderJpy5PilotListening(host, {
   let segTimer = null;
   let loopLine = false;
 
+  const reviewStorage = () => window.localStorage;
+  const readReview = () => isListeningScopeReady()
+    ? readListeningReview(reviewStorage, getAccountId?.())[key]?.questions || {}
+    : {};
+  async function recordReview(id, correct, retry = false) {
+    const account = getAccountId?.();
+    const isCurrent = () => isListeningScopeReady() && account === getAccountId?.();
+    const saved = await updateListeningReview(reviewStorage, account, key, id, correct, { retry, isCurrent });
+    if (saved) window.dispatchEvent(new Event('jp-study-listening-review-changed'));
+    return saved;
+  }
+
+  function playReview() {
+    if (!audioEl) return;
+    activeSeg = null;
+    clearSegTimer();
+    audioEl.muted = false;
+    try { audioEl.currentTime = 0; } catch {}
+    syncSegHighlights();
+    audioEl.play().catch(() => {});
+  }
+
   function clearSegTimer() {
     if (segTimer !== null) {
       clearTimeout(segTimer);
@@ -1259,7 +1292,7 @@ function renderJpy5PilotListening(host, {
     });
     if (dockLabel) {
       if (!activeSeg) dockLabel.textContent = audioLabel;
-      else if (activeSeg.kind === 'scene') dockLabel.textContent = `正在播放：${activeSeg.label}`;
+      else if (activeSeg.kind === 'scene' || activeSeg.kind === 'review') dockLabel.textContent = `正在播放：${activeSeg.label}`;
       else dockLabel.textContent = `單句播放：${activeSeg.label}${loopLine ? '（重播中）' : ''}`;
     }
   }
@@ -1477,9 +1510,17 @@ function renderJpy5PilotListening(host, {
   const quizGrammar = listeningReviewNotes(key,activitiesEl,lifecycle,'[data-grammar-context]');
   const focusGrammar = listeningReviewNotes(key,focusEl,lifecycle,'[data-grammar-context]');
 
+  function renderRegularPanes() {
+    renderDialogue();
+    renderActivities();
+    renderFocus();
+    regularPanesReady = true;
+  }
+
   // Secondary tab switching
   function selectTab(next) {
-    activeTab = ['dialogue', 'activities', 'focus'].includes(next) ? next : 'dialogue';
+    activeTab = ['dialogue', 'activities', 'focus', 'retry'].includes(next) || (next === 'application' && application) ? next : 'dialogue';
+    if (data && activeTab !== 'retry' && !regularPanesReady) renderRegularPanes();
     root.querySelectorAll('[data-listen-pane]').forEach(pane => {
       pane.hidden = pane.dataset.listenPane !== activeTab;
     });
@@ -1487,7 +1528,7 @@ function renderJpy5PilotListening(host, {
       btn.setAttribute('aria-pressed', String(btn.dataset.listenTab === activeTab));
     });
     if (moreDetails) {
-      moreDetails.classList.toggle('is-active', activeTab === 'focus');
+      moreDetails.classList.toggle('is-active', ['focus', 'application', 'retry'].includes(activeTab));
       moreDetails.open = false;
     }
     if (activeTab === 'activities') {
@@ -1501,7 +1542,13 @@ function renderJpy5PilotListening(host, {
   }
 
   root.querySelectorAll('[data-listen-tab]').forEach(btn => {
-    listen(btn, 'click', () => selectTab(btn.dataset.listenTab));
+    listen(btn, 'click', () => {
+      selectTab(btn.dataset.listenTab);
+      if (btn.dataset.listenTab === 'retry') {
+        review?.start();
+        reviewEl.querySelector('[data-listening-retry-title]')?.focus();
+      }
+    });
   });
 
   // Quick toggles: 假名 | 全文翻譯 | 底線句 (fixed labels!)
@@ -1663,7 +1710,18 @@ function renderJpy5PilotListening(host, {
     }
   });
 
-  function renderActivities() {
+  function updateReviewLink() {
+    const tracked = readReview();
+    const pending = activityQuestions(data).filter(question => requiresListeningRetry(tracked[question.id])).length;
+    find('[data-listen-tab="retry"]').hidden = !pending;
+    const reviewLink = activitiesEl.querySelector('[data-listening-review-link]');
+    if (reviewLink) {
+      reviewLink.hidden = !pending;
+      reviewLink.textContent = `重聽 ${pending} 題錯題`;
+    }
+  }
+
+  function renderActivities(focus) {
     const trigger = activitiesPane.querySelector('.jpy5-toc-trigger');
     const sections = data?.part2?.sections || [];
     if (!sections.length) {
@@ -1677,6 +1735,7 @@ function renderJpy5PilotListening(host, {
       <div class="jpy5-activity-score">
         <span>答對 ${correctCount} / ${total} 題</span>
         ${answers.size ? '<button type="button" class="jpy5-secondary-btn" data-reset-activities>重新作答</button>' : ''}
+        <a class="jpy5-secondary-btn" data-listening-review-link href="${lessonUrl(key, 'listening')}?mode=retry" hidden></a>
       </div>
     </div>
     ${sections.map(sec => {
@@ -1690,27 +1749,28 @@ function renderJpy5PilotListening(host, {
             <p class="jpy5-question-prompt"${chosen !== null ? ' data-grammar-context="listening-question"' : ''}>${html(q.prompt)}</p>
             ${q.promptZh ? `<p>${html(q.promptZh)}</p>` : ''}
             <div class="jpy5-choice-grid${isBinary ? ' is-binary' : ''}">
-              ${q.options.map((opt, idx) => {
+              ${order.choices(q).map(({text, index}, slot) => {
                 let cls = 'jpy5-choice-btn';
                 if (chosen !== null) {
-                  if (idx === q.answer) cls += ' is-correct';
-                  else if (idx === chosen) cls += ' is-wrong';
+                  if (index === q.answer) cls += ' is-correct';
+                  else if (index === chosen) cls += ' is-wrong';
                 }
                 const tag = chosen !== null ? 'div' : 'button';
-                const action = chosen !== null ? '' : ` type="button" data-quiz-q="${html(q.id)}" data-quiz-opt="${idx}"`;
+                const action = chosen !== null ? '' : ` type="button" data-quiz-q="${html(q.id)}" data-quiz-opt="${index}"`;
                 return `<${tag}${action} class="${cls}">
-                  ${isBinary ? '' : `<span class="jpy5-choice-letter">${String.fromCharCode(65 + idx)}</span>`}
-                  <span${chosen !== null ? ' data-grammar-context="listening-choice"' : ''}>${html(opt)}</span>
+                  ${isBinary ? '' : `<span class="jpy5-choice-letter" aria-hidden="true">${String.fromCharCode(65 + slot)}</span>`}
+                  <span${chosen !== null ? ' data-grammar-context="listening-choice"' : ''}>${html(text)}</span>
                 </${tag}>`;
               }).join('')}
             </div>
-            ${chosen !== null ? `<div class="jpy5-feedback-box${chosen === q.answer ? '' : ' is-wrong'}">
+            ${chosen !== null ? `<div class="jpy5-feedback-box${chosen === q.answer ? '' : ' is-wrong'}" tabindex="-1" data-listening-feedback="${html(q.id)}">
               <strong>${chosen === q.answer ? '答對了' : '再核對原對話'}：</strong><span data-grammar-context="listening-feedback">${html(q.explain)}</span>
             </div>` : ''}
           </article>`;
         }).join('')}
       </section>`;
-    }).join('')}`;
+    }).join('')}
+    ${application ? '<div class="listening-application-actions"><button type="button" class="jpy5-primary-btn" data-open-listening-application>進行情境口說</button></div>' : ''}`;
 
     if (!dirCtrl) {
       dirCtrl = mountJpy5Directory({
@@ -1733,21 +1793,38 @@ function renderJpy5PilotListening(host, {
     }
     const menu = trigger || activitiesPane.querySelector('.jpy5-toc-trigger');
     if (menu) activitiesEl.querySelector('.jpy5-activity-banner').append(menu);
+    updateReviewLink();
     quizGrammar.refresh();
+    if (focus) activitiesEl.querySelector(focus)?.focus();
   }
 
   listen(activitiesEl, 'click', event => {
+    if (event.target.closest('[data-open-listening-application]')) {
+      selectTab('application');
+      applicationEl.querySelector('h2')?.focus();
+      return;
+    }
     if (event.target.closest('[data-reset-activities]')) {
       answers.clear();
       writeListeningAnswers(key, answers);
-      renderActivities();
+      order.reset(activityQuestions(data));
+      renderActivities('[data-quiz-q]');
       return;
     }
     const optBtn = event.target.closest('[data-quiz-q]');
     if (!optBtn) return;
-    answers.set(optBtn.dataset.quizQ, Number(optBtn.dataset.quizOpt));
+    const question = activityQuestions(data).find(q => q.id === optBtn.dataset.quizQ);
+    if (!question) return;
+    const selected = Number(optBtn.dataset.quizOpt);
+    answers.set(question.id, selected);
     writeListeningAnswers(key, answers);
-    renderActivities();
+    const feedback = `[data-listening-feedback="${CSS.escape(question.id)}"]`;
+    renderActivities(feedback);
+    void recordReview(question.id, selected === question.answer).then(saved => {
+      if (lifecycle.signal.aborted) return;
+      if (saved) updateReviewLink();
+      else activitiesEl.querySelector(feedback)?.insertAdjacentHTML('beforeend', '<p role="status">未能儲存這題的課堂聽力紀錄。</p>');
+    });
   });
 
   function renderFocus() {
@@ -1831,7 +1908,7 @@ function renderJpy5PilotListening(host, {
     if (lifecycle.signal.aborted) return;
     const actTab = root.querySelector('[data-listen-tab="activities"]');
     if (!matchingDialogue(loaded, key)) {
-      selectTab('dialogue');
+      if (initialTab !== 'retry') selectTab('dialogue');
       statusEl.hidden = true;
       pillsEl.hidden = true;
       dialogueEl.hidden = false;
@@ -1851,11 +1928,49 @@ function renderJpy5PilotListening(host, {
         retry.textContent = '載入中…';
         void loadDialogue();
       }, { once:true, signal:lifecycle.signal });
+      if (initialTab === 'retry') {
+        const status = reviewEl.querySelector('[data-listening-retry-loading]');
+        status.textContent = '暫時未能載入本課活動。重聽紀錄仍會保留。';
+        if (!reviewEl.querySelector('[data-listening-retry-load]')) {
+          status.insertAdjacentHTML('afterend', '<button type="button" class="jpy5-secondary-btn" data-listening-retry-load>重新載入課本活動</button> <a href="#/courses">回課程首頁</a>');
+          const retryLoad = reviewEl.querySelector('[data-listening-retry-load]');
+          listen(retryLoad, 'click', async () => {
+            retryLoad.disabled = true;
+            try { await loadDialogue(); } finally { retryLoad.disabled = false; }
+          });
+        }
+      }
       return;
     }
     if (actTab) actTab.hidden = false;
     if (moreDetails) moreDetails.hidden = false;
     data = normaliseListening(loaded);
+    order.load(activityQuestions(data), answers);
+    review = mountListeningReview(reviewEl, {
+      signal:lifecycle.signal,
+      source:`大家的日本語 ${course} · 第 ${lessonNumber} 課 · 課本活動${data.trackLabel ? ` · ${data.trackLabel}` : ''}`,
+      questions:activityQuestions(data), read:readReview, play:playReview,
+      replayRanges:question => audioEl && listeningMeta?.trackLabel === data.trackLabel ? listeningReplayRanges(key, data, question) : [],
+      playRange:(id, part, { start, end }) => playSeg('review', `${id}-${part}`, '重聽片段', start, end),
+      record:(id, correct) => recordReview(id, correct, true),
+      transcriptHtml:() => data.scenes.flatMap(scene => scene.lines.map(line =>
+        `<p lang="ja"><strong>${html(line.speaker)}：</strong>${renderTokenList(line.tokens, false)}</p>`)).join('')
+    });
+    application = listeningApplication(key, data);
+    find('[data-listen-tab="application"]').hidden = !application;
+    if (application) {
+      const lineNumbers = new Map(data.scenes.flatMap(scene => scene.lines).map((line, index) => [line.id, index + 1]));
+      mountListeningApplication(applicationEl, application, { key, lineNumbers, signal:lifecycle.signal, getAccountId,
+        onOpenEvidence(id) {
+          selectTab('dialogue');
+          const line = dialogueEl.querySelector(`[data-line-id="${CSS.escape(id)}"]`);
+          if (!line) return;
+          line.tabIndex = -1;
+          line.focus({preventScroll:true});
+          line.scrollIntoView({block:'center'});
+        }
+      });
+    }
     statusEl.hidden = true;
     pillsEl.hidden = false;
     dialogueEl.hidden = false;
@@ -1864,16 +1979,27 @@ function renderJpy5PilotListening(host, {
       sourceNoteEl.textContent = `大家的日本語 ${course}，第 ${lessonNumber} 課「話す・聞く」（印刷第 ${data.printedPages.join('、')} 頁）。原聲（${data.trackLabel || 'MP3 18'}）由天天日文提供。`;
     }
     syncDock();
-    renderDialogue();
-    renderActivities();
-    renderFocus();
+    if (initialTab === 'retry' && activeTab === 'retry') updateReviewLink();
+    else renderRegularPanes();
+    if (initialTab === 'application' && application) {
+      selectTab('application');
+      applicationEl.querySelector('h2')?.focus();
+    }
+    if (initialTab === 'retry') {
+      selectTab('retry');
+      reviewEl.querySelector('[data-listening-retry-title]')?.focus();
+    }
+    if (initialTab === 'activities') {
+      selectTab('activities');
+      activitiesEl.querySelector('.jpy5-activity-section')?.focus();
+    }
   }
 
-  selectTab('dialogue');
+  selectTab(initialTab === 'retry' ? 'retry' : 'dialogue');
   void loadDialogue();
 
   return {
-    focusTarget: titleEl,
+    focusTarget: initialTab === 'retry' ? reviewEl.querySelector('[data-listening-retry-title]') : titleEl,
     dispose() {
       dirCtrl?.dispose();
       lifecycle.abort();

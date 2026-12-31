@@ -701,6 +701,34 @@ body:has(#lesson-view.active [data-y13-study="true"]) .topbar {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--book-primary) 24%, transparent);
 }
 
+.y13-grammar-card,
+.study-grammar-card,
+.y13-ref-item {
+  scroll-margin-block-start: 16px;
+}
+
+.grammar-note-links,
+.grammar-card-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-block-start: .35rem;
+  font-size: .875rem;
+  line-height: 1.55;
+}
+
+.grammar-card-links {
+  padding-block: .65rem .25rem;
+}
+
+[data-lesson-grammar-link] {
+  color: var(--ink);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+  overflow-wrap: anywhere;
+}
+
 .y13-grammar-head {
   display: flex;
   align-items: baseline;
@@ -1144,6 +1172,16 @@ body:has(#lesson-view.active [data-y13-study="true"]) .topbar {
 
 #unified-reading-entry[data-y13-study="true"] .intermediate-kicker {
   display: none;
+}
+
+@media (max-width: 959px) and (max-height: 480px) and (orientation: landscape) {
+  #unified-reading-entry[data-y13-study="true"] > .y13-study-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+  }
+  #unified-reading-entry[data-y13-study="true"] .y13-lesson-picker { min-width: 0; }
+  #unified-reading-entry[data-y13-study="true"] .y13-picker-lesson { overflow: hidden; text-overflow: ellipsis; }
 }
 
 @media (max-width: 780px) {

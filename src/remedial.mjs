@@ -1,5 +1,9 @@
 import { lessonKey } from './course-catalog.mjs';
 import { shuffledSequence } from './flashcard-review.mjs';
+import { yearFourClozes, yearFourRecallForms, yearFourVocabularyClozes } from './remedial-year4.mjs';
+import { yearsOneToThreeClozes } from './remedial-years1-3.mjs';
+import { matchesStudyBlanks } from './study-answers.mjs';
+import { questionOptionText } from './source-clarifications.mjs';
 
 export const REMEDIAL_KEY = 'jp-study-remedial-v1';
 const normalize = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
@@ -66,7 +70,8 @@ export function validQuestion(question) {
     && (question.evidenceType === 'word'
       ? question.module === 'vocabulary' && question.exampleSourceId === question.sourceId
         && normalize(question.example?.ja) && normalize(question.example?.zh)
-      : isTranslatedSentence(question.example))
+      : isTranslatedSentence(question.exerciseType === 'context-cloze'
+        ? { ...question.example, ja: question.example?.ja?.replace(/[」』]+$/, '') } : question.example))
     && question.options?.length >= 3
     && new Set(question.options.map(option => normalize(option.text))).size === question.options.length
     && question.options.filter(option => option.id === question.answerId).length === 1);
@@ -219,6 +224,122 @@ export function buildQuestionBank(catalog, items) {
   return bank;
 }
 
+const clozeId = sourceId => `context-v1-${sourceId}`;
+const originalMode = 'original';
+const practiceMode = 'practice';
+const contextualCloze = question => question.exerciseType === 'context-cloze' || question.exerciseType === 'context-vocabulary';
+const gradeKinds = ['recall', 'recognition', 'incorrect'];
+
+export function buildRemedialBank(catalog, items, legacy = buildQuestionBank(catalog, items)) {
+  const lessons = new Map(catalog.map(lesson => [lesson.key, lesson]));
+  const practice = [];
+  for (const source of items) {
+    const yearFour = yearFourClozes[source.id] || yearFourVocabularyClozes[source.id];
+    const exercises = yearFour ? [yearFour] : yearsOneToThreeClozes.get(source.id);
+    const lesson = exercises && lessons.get(lessonKey(source));
+    if (!lesson) continue;
+    for (const [number, exercise] of exercises.entries()) {
+      const [sentence, cue, answer, first, second, explanationZh, transfer, acceptedRecall = yearFourRecallForms[source.id]] = exercise;
+      const answers = answer.split('／');
+      let index = 0;
+      const question = {
+        id: `${clozeId(source.id)}${number ? `-${number + 1}` : ''}`, lessonKey: lesson.key, schoolYear: lesson.schoolYear,
+        sourceId: source.id, exampleSourceId: source.id, exampleModule: source.type, module: source.type,
+        contentSource: 'ai_derived', evidenceType: 'sentence',
+        exerciseType: source.type === 'vocabulary' ? 'context-vocabulary' : 'context-cloze',
+        prompt: `${sentence.replaceAll('□', '（　）')}\n${cue}`,
+        sentence: sentence.replaceAll('□', '（　）'), blankCount: sentence.split('□').length - 1, cue, transfer, acceptedRecall,
+        example: { ja: sentence.replaceAll('□', () => answers.length === 1 ? answer : answers[index++]), zh: cue },
+        options: optionsFor(answer, [first, second]), answerId: 'o0', explanationZh
+      };
+      if (validQuestion(question)) practice.push(question);
+    }
+  }
+  return [...legacy, ...practice];
+}
+
+const correctedTranslationChoices = {
+  'original-example-v1-y4-l6-g004-22': [
+    '似乎有不少學生覺得今天的測驗既不難，題目也不多。',
+    '老師說今天的測驗太難，而且所有學生都做不完。',
+    '今天的測驗似乎只有少數學生覺得難，其他人都覺得題目太多。'
+  ],
+  'original-example-v1-y4-l12-g008-30': [
+    '你吃飯時會喝酒嗎？……嗯，我每一餐都一定會喝酒。',
+    '你吃飯時會喝酒嗎？……嗯，我不常喝，不過酒量很大。',
+    '你吃飯時會喝酒嗎？……嗯，我雖然也會喝，但算是較少喝的。'
+  ]
+};
+
+const correctedTranslationExplanations = {
+  'original-example-v1-y4-l6-g004-22': '「難しい」とか「問題が多すぎる」とか舉出學生的幾種看法。「学生が多いようです」表示看來有不少學生這樣想，沒有斷言全班都做不完。',
+  'original-example-v1-y4-l12-g008-30': '「いつもではありません」排除了每一餐都喝。「どちらかと言えば、飲むほう」表示在喝與不喝之間，說話人傾向會喝。句中的「飲む」說的是習慣。'
+};
+
+function practiceFamily(question) {
+  if (contextualCloze(question) || question.id.startsWith('cloze-')) return 'cloze';
+  if (question.id.startsWith('kana-')) return 'reading';
+  if (!question.id.startsWith('original-v1-')) return 'translation';
+  return question.module;
+}
+
+function optionShape(text) {
+  const stripped = compact(text);
+  const punctuation = (stripped.match(/[。?!]/g) || []).length;
+  return { length: [...stripped].length, dialogue: punctuation > 1 || /[「」…]/.test(stripped) };
+}
+
+function practiceOptions(question, pool, random) {
+  const family = practiceFamily(question);
+  if (family === 'cloze') return shuffledSequence(question.options, random);
+  const correct = question.options.find(option => option.id === question.answerId);
+  const text = questionOptionText(question, correct);
+  const targeted = correctedTranslationChoices[question.id];
+  if (targeted) return shuffledSequence(optionsFor(text, targeted), random);
+  const shape = optionShape(text);
+  const nearby = [];
+  for (const candidate of pool) {
+    if (candidate.sourceId === question.sourceId || candidate.lessonKey !== question.lessonKey
+      || practiceFamily(candidate) !== family) continue;
+    const other = candidate.options.find(option => option.id === candidate.answerId);
+    const choice = questionOptionText(candidate, other);
+    const comparison = optionShape(choice);
+    const distance = Math.abs(comparison.length - shape.length) / Math.max(5, shape.length)
+      + (comparison.dialogue !== shape.dialogue ? 0.6 : 0);
+    nearby.push({ choice, distance });
+  }
+  nearby.sort((a, b) => a.distance - b.distance);
+  const best = nearby[0]?.distance || 0;
+  const similar = nearby.filter((candidate, index) => index < 8 || candidate.distance <= best + 0.4);
+  const alternatives = shuffledSequence(similar, random).map(candidate => candidate.choice);
+  const fallback = question.options.filter(option => option.id !== correct.id)
+    .map(option => questionOptionText(question, option));
+  return shuffledSequence(optionsFor(text, [...alternatives, ...fallback], family === 'vocabulary'), random);
+}
+
+export function adaptPracticeQuestion(question, pool, random = Math.random) {
+  return {
+    ...question, options: practiceOptions(question, pool, random),
+    contrastZh: correctedTranslationExplanations[question.id]
+  };
+}
+
+export function sessionQuestion(question, session) {
+  const options = session?.choices?.[question.id];
+  if (!options?.some(option => option.id === question.answerId)) return question;
+  return { ...question, options, contrastZh: correctedTranslationExplanations[question.id] };
+}
+
+function savedOptions(value) {
+  if (!Array.isArray(value) || value.length < 3 || value.length > 4
+    || value.some(option => !/^o[0-3]$/.test(option?.id) || typeof option.text !== 'string'
+      || !normalize(option.text) || option.text.length > 2000)) return null;
+  const ids = new Set(value.map(option => option.id));
+  if (ids.size !== value.length || !ids.has('o0')
+    || new Set(value.map(option => normalize(option.text))).size !== value.length) return null;
+  return value.map(({ id, text }) => ({ id, text }));
+}
+
 export function normalizeRemedial(value) {
   const state = { version: 1, wrong: {}, correctedCards: {}, session: null, completed: 0 };
   if (value?.version !== 1) return state;
@@ -232,8 +353,14 @@ export function normalizeRemedial(value) {
     || new Set(current.ids).size !== 5 || !Number.isInteger(current.index)
     || current.index < 0 || current.index > 5 || (current.index === 5) !== (current.finished === true)) return state;
   const allowedAnswers = current.ids.slice(0, current.index + 1);
-  const answers = Object.fromEntries(entries(current.answers).filter(([id, answer]) =>
-    allowedAnswers.includes(id) && /^o[0-3]$/.test(answer?.answerId) && typeof answer.correct === 'boolean'));
+  const answers = Object.fromEntries(entries(current.answers).flatMap(([id, answer]) => {
+    if (!allowedAnswers.includes(id) || !/^o[0-3]$/.test(answer?.answerId)
+      || typeof answer.correct !== 'boolean') return [];
+    const { answerId, correct, kind, selfChecked } = answer;
+    const hasKind = gradeKinds.includes(kind) && correct === (kind !== 'incorrect');
+    return [[id, { answerId, correct, ...(hasKind ? { kind } : {}),
+      ...(hasKind && kind !== 'recall' && selfChecked === true ? { selfChecked } : {}) }]];
+  }));
   if (!current.ids.slice(0, current.index).every(id => Object.hasOwn(answers, id))) return state;
   state.session = {
     ids: [...current.ids], index: current.index, answers, finished: current.index === 5,
@@ -242,6 +369,60 @@ export function normalizeRemedial(value) {
     supplementIds: Array.isArray(current.supplementIds)
       ? current.supplementIds.filter(id => current.ids.includes(id)) : []
   };
+  if (current.mode === practiceMode || current.mode === originalMode) state.session.mode = current.mode;
+  if (current.mode === practiceMode) {
+    state.session.choices = Object.fromEntries(entries(current.choices).flatMap(([id, value]) => {
+      const options = current.ids.includes(id) && savedOptions(value);
+      return options ? [[id, options]] : [];
+    }));
+    state.session.attempts = Object.fromEntries(entries(current.attempts)
+      .filter(([id, attempt]) => allowedAnswers.includes(id) && typeof attempt === 'string')
+      .map(([id, attempt]) => [id, attempt.slice(0, 300)]));
+  }
+  return state;
+}
+
+export function revealRemedialChoices(value, attempt = '') {
+  const state = normalizeRemedial(value);
+  const active = state.session;
+  const id = active?.ids[active.index];
+  if (id && active.mode === practiceMode && !Object.hasOwn(active.attempts, id)) {
+    active.attempts[id] = String(attempt).trim().slice(0, 300);
+  }
+  return state;
+}
+
+function matchesRecall(question, attempt) {
+  const option = question.options.find(option => option.id === question.answerId);
+  const model = questionOptionText(question, option);
+  // Meaning and vocabulary tasks may contain separate dictionary senses.
+  const senses = question.id.startsWith('original-v1-') && question.module === 'vocabulary'
+    ? glosses(model) : [];
+  return matchesStudyBlanks(attempt, [model, ...(question.acceptedRecall || []), ...senses], question.blankCount ?? 1);
+}
+
+export function submitRecall(value, bank, attempt, reviewCards = {}) {
+  const state = normalizeRemedial(value);
+  const active = state.session;
+  const source = active && bank.find(question => question.id === active.ids[active.index]);
+  if (active?.mode !== practiceMode || !source || active.answers[source.id]
+    || Object.hasOwn(active.attempts, source.id)) return state;
+
+  const question = sessionQuestion(source, active);
+  const typed = String(attempt ?? '').trim().slice(0, 300);
+  active.attempts[question.id] = typed;
+  if (matchesRecall(question, typed)) {
+    recordGrade(state, question, question.answerId, 'recall', reviewCards);
+  }
+  return state;
+}
+
+export function confirmRemedialComparison(value) {
+  const state = normalizeRemedial(value);
+  const session = state.session;
+  const id = session?.ids[session.index];
+  const grade = session?.answers[id];
+  if (grade?.kind && grade.kind !== 'recall' && session.attempts?.[id]) grade.selfChecked = true;
   return state;
 }
 
@@ -259,17 +440,23 @@ function acrossYears(questions, random) {
 }
 
 export function startSession(value, bank, {
-  lessonKey: selectedLesson = null, wrongOnly = false, reviewCards = {}, random = Math.random
+  lessonKey: selectedLesson = null, wrongOnly = false, reviewCards = {}, random = Math.random, mode
 } = {}) {
   const state = normalizeRemedial(value);
-  const pool = bank.filter(question => !selectedLesson || question.lessonKey === selectedLesson);
+  const practice = mode === practiceMode;
+  const pool = bank.filter(question => (!selectedLesson || question.lessonKey === selectedLesson)
+    && (practice || !contextualCloze(question)));
   if (pool.length < 5) throw new Error('可核實的題目不足五題，暫不能開始。');
 
-  const ordered = acrossYears(pool, random);
-  const wrong = wrongOnly ? ordered.filter(question => state.wrong[question.id]) : [];
+  const sampled = acrossYears(pool, random);
+  const contexts = practice ? sampled.filter(question => question.exerciseType === 'context-cloze') : [];
+  const contextsBySource = new Map(contexts.map(question => [question.sourceId, question]));
+  const ordered = practice ? sampled.map(question => contextsBySource.get(question.sourceId) || question) : sampled;
+  // Prefer a contextual test for a missed flashcard, while retrying exact saved mistakes by ID.
+  const wrong = wrongOnly ? sampled.filter(question => state.wrong[question.id]) : [];
   if (wrongOnly) {
     const represented = new Set(wrong.map(question => question.sourceId));
-    for (const question of ordered) {
+    for (const question of [...contexts, ...ordered]) {
       const id = question.sourceId;
       const card = reviewCards[id];
       if (card?.status !== 'incorrect' || represented.has(id)
@@ -280,13 +467,29 @@ export function startSession(value, bank, {
   }
   const wrongIds = new Set(wrong.map(question => question.id));
   const previous = new Set(state.session?.ids);
-  const fresh = ordered.filter(q => !wrongIds.has(q.id) && !previous.has(q.id));
+  const fresh = [...new Set(ordered)].filter(q => !wrongIds.has(q.id) && !previous.has(q.id));
   // In a single-lesson review, include both vocabulary and grammar when possible.
   const chosen = [...wrong].slice(0, 5);
   if (selectedLesson && !wrongOnly) {
     for (const type of ['grammar', 'vocabulary']) {
-      const candidate = fresh.find(question => question.module === type);
+      const candidate = fresh.find(question => question.module === type && contextualCloze(question))
+        || fresh.find(question => question.module === type);
       if (candidate) chosen.push(candidate);
+    }
+  }
+  // Use the new contexts in lesson reviews and represent each available year in cross-year reviews.
+  if (selectedLesson && contexts.length) {
+    const contextTarget = Math.min(contexts.length, contexts[0].schoolYear === 4 ? 4 : 3);
+    for (const question of [...contexts.filter(question => !previous.has(question.id)), ...contexts]) {
+      if (chosen.length === 5 || chosen.filter(q => q.exerciseType === 'context-cloze').length >= contextTarget) break;
+      if (!chosen.includes(question)) chosen.push(question);
+    }
+  } else if (contexts.length) {
+    for (const year of new Set(contexts.map(question => question.schoolYear))) {
+      if (chosen.length === 5) break;
+      if (chosen.some(question => question.schoolYear === year)) continue;
+      const related = contexts.filter(question => question.schoolYear === year);
+      chosen.push(related.find(question => !previous.has(question.id)) || related[0]);
     }
   }
   const used = new Set(chosen.map(q => q.example.ja));
@@ -298,7 +501,7 @@ export function startSession(value, bank, {
       used.add(question.example.ja);
     }
   }
-  return {
+  const selected = {
     ...state,
     session: {
       ids: chosen.map(question => question.id), index: 0, answers: {}, lessonKey: selectedLesson,
@@ -307,23 +510,40 @@ export function startSession(value, bank, {
       finished: false
     }
   };
+  if (practice) {
+    const choices = Object.fromEntries(chosen.map(question => [question.id, practiceOptions(question, pool, random)]));
+    Object.assign(selected.session, { mode: practiceMode, choices, attempts: {} });
+  } else if (mode === originalMode) {
+    selected.session.mode = originalMode;
+  }
+  return selected;
 }
 
-export function submitAnswer(value, bank, answerId, reviewCards = {}) {
-  const state = normalizeRemedial(value);
-  const session = state.session;
-  const question = session && bank.find(item => item.id === session.ids[session.index]);
-  if (!question || session.answers[question.id] || !question.options.some(option => option.id === answerId)) return state;
-
+function recordGrade(state, question, answerId, kind, reviewCards) {
   const correct = answerId === question.answerId;
-  if (correct) {
+  if (kind ? kind === 'recall' : correct) {
     delete state.wrong[question.id];
     const card = reviewCards[question.sourceId];
     if (card?.status === 'incorrect') state.correctedCards[question.sourceId] = card.lastReviewed || '';
   } else {
     state.wrong[question.id] = true;
+    if (kind) delete state.correctedCards[question.sourceId];
   }
-  session.answers[question.id] = { answerId, correct };
+  state.session.answers[question.id] = { answerId, correct, ...(kind ? { kind } : {}) };
+}
+
+export function submitAnswer(value, bank, answerId, reviewCards = {}, { recallRequired = false } = {}) {
+  const state = normalizeRemedial(value);
+  const session = state.session;
+  const source = session && bank.find(item => item.id === session.ids[session.index]);
+  if (!source || session.answers[source.id]
+    || (session.mode === practiceMode && !Object.hasOwn(session.attempts, source.id))) return state;
+  const question = sessionQuestion(source, session);
+  if (!question.options.some(option => option.id === answerId)) return state;
+
+  const kind = recallRequired || session.mode
+    ? (answerId === question.answerId ? 'recognition' : 'incorrect') : undefined;
+  recordGrade(state, question, answerId, kind, reviewCards);
   return state;
 }
 

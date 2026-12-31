@@ -1,5 +1,26 @@
 export const REVIEW_FILTERS=['all','incorrect','correct','bookmarked'];
 export const REVIEW_STORAGE_VERSION=1;
+export const reviewClock=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?value:undefined;
+
+export function reviewFieldClocks(record){
+  const status=reviewClock(record.statusUpdatedAt),bookmark=reviewClock(record.bookmarkUpdatedAt);
+  if(status||bookmark)return {status,bookmark};
+  const legacy=reviewClock(record.lastReviewed);
+  return {status:legacy,bookmark:legacy};
+}
+
+function nextClock(requested,previous){
+  const next=Date.parse(requested),last=Date.parse(previous);
+  return Number.isFinite(last)&&next<=last?new Date(last+1).toISOString():requested;
+}
+function superseded(requested,previous,observed,field){
+  const clock=reviewFieldClocks(previous)[field];
+  const requestedTime=Date.parse(requested),storedTime=Date.parse(clock);
+  if(!Number.isFinite(storedTime)||requestedTime>storedTime)return false;
+  if(!observed)return requestedTime<storedTime;
+  const value=field==='status'?'status':'bookmarked';
+  return reviewFieldClocks(observed)[field]!==clock||observed[value]!==previous[value];
+}
 
 export function reviewKeyFor(item){
   if(item?.id)return String(item.id);
@@ -8,28 +29,42 @@ export function reviewKeyFor(item){
 
 export function normalizeReviewProgress(value){
   const cards=value&&typeof value==='object'&&!Array.isArray(value)&&value.cards&&typeof value.cards==='object'&&!Array.isArray(value.cards)?value.cards:{};
-  const normalized={};
+  const normalized=[];
   for(const [key,record] of Object.entries(cards)){
     if(!record||typeof record!=='object'||Array.isArray(record))continue;
     const status=['correct','incorrect'].includes(record.status)?record.status:null;
     const bookmarked=record.bookmarked===true;
-    // Timestamp-only records remember an explicit reset or removed bookmark.
-    if(status||bookmarked||typeof record.lastReviewed==='string')normalized[key]={...(status?{status}:{}),...(bookmarked?{bookmarked:true}:{}),...(typeof record.lastReviewed==='string'?{lastReviewed:record.lastReviewed}:{})};
+    const {lastReviewed}=record;
+    const statusUpdatedAt=reviewClock(record.statusUpdatedAt),bookmarkUpdatedAt=reviewClock(record.bookmarkUpdatedAt);
+    if(status||bookmarked||typeof lastReviewed==='string'||statusUpdatedAt||bookmarkUpdatedAt)normalized.push([key,{
+      ...(status?{status}:{}),...(bookmarked?{bookmarked:true}:{}),
+      ...(typeof lastReviewed==='string'?{lastReviewed}:{}),
+      ...(statusUpdatedAt?{statusUpdatedAt}:{}),...(bookmarkUpdatedAt?{bookmarkUpdatedAt}:{})
+    }]);
   }
-  return {version:REVIEW_STORAGE_VERSION,cards:normalized};
+  return {version:REVIEW_STORAGE_VERSION,cards:Object.fromEntries(normalized)};
 }
 
 export function reviewRecordFor(progress,item){return progress.cards[reviewKeyFor(item)]||{};}
 
-export function setReviewStatus(progress,item,status,timestamp=new Date().toISOString()){
+export function setReviewStatus(progress,item,status,timestamp=new Date().toISOString(),observed){
   if(!['correct','incorrect'].includes(status))throw new Error('Review status must be correct or incorrect');
   const key=reviewKeyFor(item),previous=reviewRecordFor(progress,item);
-  return {version:REVIEW_STORAGE_VERSION,cards:{...progress.cards,[key]:{...previous,status,lastReviewed:timestamp}}};
+  const clocks=reviewFieldClocks(previous);
+  if(superseded(timestamp,previous,observed,'status'))return progress;
+  const stamp=nextClock(timestamp,clocks.status);
+  return {version:REVIEW_STORAGE_VERSION,cards:{...progress.cards,[key]:{
+    ...previous,status,lastReviewed:timestamp,statusUpdatedAt:stamp,
+    ...(clocks.bookmark?{bookmarkUpdatedAt:clocks.bookmark}:{})
+  }}};
 }
 
-export function toggleReviewBookmark(progress,item,timestamp=new Date().toISOString()){
+export function toggleReviewBookmark(progress,item,timestamp=new Date().toISOString(),observed){
   const key=reviewKeyFor(item),previous=reviewRecordFor(progress,item),bookmarked=!previous.bookmarked;
-  const next={...previous,...(bookmarked?{bookmarked:true}:{}),lastReviewed:timestamp};
+  const clocks=reviewFieldClocks(previous);
+  if(superseded(timestamp,previous,observed,'bookmark'))return progress;
+  const next={...previous,...(bookmarked?{bookmarked:true}:{}),
+    ...(clocks.status?{statusUpdatedAt:clocks.status}:{}),bookmarkUpdatedAt:nextClock(timestamp,clocks.bookmark)};
   if(!bookmarked)delete next.bookmarked;
   return {version:REVIEW_STORAGE_VERSION,cards:{...progress.cards,[key]:next}};
 }
@@ -55,11 +90,14 @@ export function reviewCounts(items,progress){
   },{all:0,incorrect:0,correct:0,bookmarked:0});
 }
 
-export function resetReviewStatuses(progress,items,timestamp=new Date().toISOString()){
-  const keys=new Set(items.map(reviewKeyFor)),cards={};
-  for(const [key,record] of Object.entries(progress.cards)){
-    if(!keys.has(key)){cards[key]=record;continue;}
-    cards[key]={...(record.bookmarked?{bookmarked:true}:{}),lastReviewed:timestamp};
+export function resetReviewStatuses(progress,items,timestamp=new Date().toISOString(),observed){
+  const cards={...progress.cards};
+  for(const key of new Set(items.map(reviewKeyFor))){
+    const record=cards[key]||{},clocks=reviewFieldClocks(record);
+    if(superseded(timestamp,record,observed?(observed.cards[key]||{}):undefined,'status'))continue;
+    const stamp=nextClock(timestamp,clocks.status);
+    cards[key]={...(record.bookmarked?{bookmarked:true}:{}),lastReviewed:timestamp,statusUpdatedAt:stamp,
+      ...(clocks.bookmark?{bookmarkUpdatedAt:clocks.bookmark}:{})};
   }
   return {version:REVIEW_STORAGE_VERSION,cards};
 }

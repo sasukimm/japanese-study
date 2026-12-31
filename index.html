@@ -3,55 +3,70 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#faf8f4">
+  <meta name="theme-color" content="#f7f3ea">
   <meta name="description" content="日本語生字與文法溫習工具">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="日語溫習">
-  <title>日本語 Review Room</title>
+  <title>日本語溫習室</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="modulepreload" href="./assets/app.bundle.js?v=course-release-1">
+  <link rel="modulepreload" href="./assets/app.bundle.js?v=journey-release-1">
   <link rel="apple-touch-icon" href="./assets/japanese-study-icon.png">
   <link rel="icon" type="image/png" sizes="1254x1254" href="./assets/japanese-study-icon.png">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23e11d48'/%3E%3Ccircle cx='47' cy='17' r='8' fill='%23fff1f4'/%3E%3Ctext x='13' y='47' font-size='37' fill='white'%3E日%3C/text%3E%3C/svg%3E">
   <script>try{const saved=localStorage.getItem('jp-study-theme');document.documentElement.dataset.theme=saved||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{document.documentElement.dataset.theme='light'}</script>
   <script>(()=>{if(location.hostname!=='sasukimm.github.io'||document.getElementById('goatcounter-script'))return;const script=document.createElement('script');script.id='goatcounter-script';script.dataset.goatcounter='https://sasukimm.goatcounter.com/count';script.async=true;script.src='https://gc.zgo.at/count.js';script.onerror=()=>script.remove();document.head.append(script);})();</script>
-  <link rel="stylesheet" href="./assets/reader-start.css?v=course-release-1">
-  <link rel="stylesheet" href="./assets/app.bundle.css?v=course-release-1" id="app-stylesheet" media="print"
+  <link rel="stylesheet" href="./assets/reader-start.css?v=journey-release-1">
+  <link rel="stylesheet" href="./assets/app.bundle.css?v=journey-release-1" id="app-stylesheet" media="print"
     onload="this.media='all';delete document.documentElement.dataset.intermediateFirstPaint">
-  <script src="./assets/reader-start.js?v=course-release-1"></script>
+  <script src="./assets/reader-start.js?v=journey-release-1"></script>
   <script>if (!window.intermediateReaderStartup) document.getElementById('app-stylesheet').media = 'all';</script>
-  <noscript><link rel="stylesheet" href="./assets/app.bundle.css?v=course-release-1"></noscript>
+  <noscript><link rel="stylesheet" href="./assets/app.bundle.css?v=journey-release-1"></noscript>
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
       <a class="brand" href="#/courses" aria-label="課程首頁">
-        <span class="brand-mark">日</span>
-        <span><b>Review Room</b><small>日本語の復習</small></span>
+        <span class="brand-mark" aria-hidden="true">日</span>
+        <span><b>日本語溫習室</b><small>第 1–4 學年</small></span>
       </a>
 
       <nav class="side-nav primary-nav" aria-label="主要功能">
-        <button type="button" class="nav-item active" data-view="courses" data-mobile-view="courses" aria-current="page"><span class="nav-icon" aria-hidden="true">▤</span><span>課程</span></button>
-        <button type="button" class="nav-item" data-view="review" data-mobile-view="review"><span class="nav-icon" aria-hidden="true">↻</span><span>溫習</span></button>
-        <button type="button" class="nav-item" data-view="library" data-mobile-view="library"><span class="nav-icon" aria-hidden="true">⌕</span><span>查閱</span></button>
+        <button type="button" class="nav-item active" data-view="courses" data-mobile-view="courses" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 6C8 3 4 5 3 5v14c2-1 6-2 9 0 3-2 7-1 9 0V5c-1 0-5-2-9 1Zm0 0v13"/></svg></span><span>課程</span></button>
+        <button type="button" class="nav-item" data-view="review" data-mobile-view="review"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 1.5 5M4 6v5h5m3-3v4l3 2"/></svg></span><span>溫習</span></button>
+        <button type="button" class="nav-item" data-view="library" data-mobile-view="library"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4 4"/></svg></span><span>查閱</span></button>
       </nav>
 
       <div class="course-block" id="active-course-context" hidden>
         <p class="side-label">目前課程</p>
-        <div class="course-row"><span class="course-dot"></span><div><b id="course-year">Year 1</b><small id="course-book">大家的日本語 · 初級 I</small></div></div>
+        <div class="course-row"><span class="course-dot"></span><div><b id="course-year">第 1 學年</b><small id="course-book">大家的日本語 · 初級 I</small></div></div>
         <p class="course-inventory" id="course-inventory"></p>
-        <p class="course-caption" id="course-lesson">Lesson 1 已加入</p>
+        <p class="course-caption" id="course-lesson">第 1 課</p>
       </div>
     </aside>
 
     <main class="main">
       <header class="topbar">
-        <div class="crumb"><span>教材</span><b>課程目錄</b></div>
+        <div class="topbar-context">
+          <a class="journey-mobile-brand" href="#/courses" aria-label="課程首頁">
+            <span class="brand-mark" aria-hidden="true">日</span>
+            <span><b>日本語溫習室</b><small>第 1–4 學年</small></span>
+          </a>
+          <div class="crumb"><span>教材</span><b>課程目錄</b></div>
+        </div>
         <div class="top-actions">
-          <button class="theme-toggle" id="theme-toggle" aria-label="切換至夜間模式" title="日間／夜間模式"><span id="theme-icon">☾</span></button>
-          <div class="today"><span>今日溫習</span><b id="today-count">0 張</b></div>
-          <button type="button" class="tools-button" id="tools-button" aria-haspopup="dialog" aria-controls="tools-dialog">工具</button>
+          <button class="theme-toggle" id="theme-toggle" aria-label="切換至夜間模式" title="日間／夜間模式"><span id="theme-icon" aria-hidden="true" hidden>☾</span><svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14A8 8 0 0 1 10 4a8.3 8.3 0 1 0 10 10Z"/></svg><svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg></button>
+          <details class="today today-flashcards" id="today-flashcards" hidden>
+            <summary aria-label="今日閃卡活動">今日<span class="today-caption" aria-hidden="true">閃卡</span></summary>
+            <div class="today-flashcards-panel">
+              <dl>
+                <div><dt>已答</dt><dd id="today-graded-count">0 張</dd></div>
+                <div><dt>換下一張</dt><dd id="today-count">0 張</dd></div>
+              </dl>
+              <p>標記答對或答錯才算已答，同一張重評只計一次。前往下一張或完成才算換卡，每輪每張只計一次。</p>
+            </div>
+          </details>
+          <button type="button" class="tools-button" id="tools-button" aria-haspopup="dialog" aria-controls="tools-dialog">工具 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
         </div>
       </header>
 
@@ -63,19 +78,30 @@
       <script>window.intermediateReaderStartup?.mount();</script>
       <section id="remedial-view" class="view course-view" aria-label="五題補弱"></section>
       <section id="review-view" class="view" aria-labelledby="review-title">
-        <div class="pillar-switcher" role="navigation" aria-label="溫習功能切換">
-          <button type="button" class="active" data-sub-view="review" aria-current="page">閃卡溫習</button>
-          <button type="button" data-sub-view="remedial">五題補弱</button>
+        <div class="review-navigation">
+          <div class="pillar-switcher" role="navigation" aria-label="溫習功能切換">
+            <button type="button" class="active" data-sub-view="review" aria-current="page">閃卡溫習</button>
+            <button type="button" data-sub-view="remedial">五題補弱</button>
+          </div>
         </div>
+        <nav class="review-study-strip" aria-label="個人練習進度">
+          <a id="review-study" data-review-daily-link href="#/courses?daily=history"><span>今日練習</span><b>—</b><small></small></a>
+          <a id="review-tomorrow" data-review-daily-link href="#/courses?daily=next"><span>明日起重溫</span><b>—</b></a>
+          <a id="review-queue" data-review-daily-link href="#/courses?daily=queue" aria-label="已排 0 題，查看練習清單"><span>自行排入</span><b>0 題</b></a>
+        </nav>
+        <div id="review-recovery" hidden></div>
         <div class="review-heading">
-          <div><p class="eyebrow">每日溫習</p><h1 id="review-title">溫故知新。</h1><p>睇一眼題目，先喺心入面答，再揭曉答案。</p></div>
+          <div><h1 id="review-title">溫故知新。</h1></div>
           <div class="study-mode-toggle" role="group" aria-label="卡片次序">
             <button type="button" data-order-mode="sequential" aria-pressed="true"><span aria-hidden="true">≡</span> 循序模式</button>
             <button type="button" data-order-mode="random" aria-pressed="false"><span aria-hidden="true">↝</span> 隨機模式</button>
           </div>
         </div>
 
-        <div class="mobile-deck-summary"><span id="deck-summary">正在載入教材…</span><button id="edit-deck" type="button" disabled>更改</button></div>
+        <div class="review-setup">
+          <div class="mobile-deck-summary"><span id="deck-summary">正在載入教材…</span><button id="edit-deck" type="button" aria-haspopup="dialog" disabled>卡組設定</button></div>
+          <button type="button" id="review-recent-lesson" class="review-recent-lesson" hidden>溫習上次課堂</button>
+        </div>
         <p id="mobile-direction-note" class="mobile-direction-note" role="status" hidden></p>
         <div class="review-layout">
           <aside class="deck-settings" aria-label="卡組設定">
@@ -103,40 +129,28 @@
               <label class="lesson-select-label" for="lesson-select"><span>課堂</span><small id="lesson-book-context"></small></label>
               <select id="lesson-select" aria-label="選擇課堂"></select>
             </div>
-            <div class="deck-info"><span>初級 I</span><p>現有 Lesson 1：10 個生字、7 項文法。</p></div>
+            <div class="deck-info"><span>初級 I</span><p>正在載入卡組…</p></div>
             <p class="direction-note" id="direction-note" role="status" hidden></p>
           </aside>
 
           <div class="study-area">
-            <div class="review-filter-bar" id="review-filter-bar" role="group" aria-label="溫習卡篩選"></div>
+            <div class="review-filter-bar" id="review-filter-bar" role="group" aria-label="本卡組篩選"></div>
             <div class="session-meta">
-              <span id="card-position">Card 1 of 17</span>
-              <span id="session-type">Mixed review</span>
+              <span id="card-position">正在載入卡片…</span>
+              <span id="session-type"></span>
             </div>
             <div class="progress-track"><span id="progress-fill"></span></div>
 
             <article class="flashcard" id="flashcard" tabindex="0" aria-label="溫習卡，按下顯示答案">
-              <div class="card-topline"><span class="type-badge" id="type-badge">生字</span><span>初級 I · Lesson 01</span></div>
-              <div class="card-content" id="card-content">
-                <p class="card-prompt">仲記唔記得佢嘅意思？</p>
-                <h2 lang="ja">わたし</h2>
-                <p class="tap-hint">點擊卡片顯示答案</p>
-              </div>
+              <div class="card-content" id="card-content"><p class="card-prompt" role="status">正在準備溫習卡…</p></div>
             </article>
 
-            <div class="answer-actions flashcard-controls" id="answer-actions">
-              <button class="reveal-button" id="reveal-button">顯示答案 <span>Space</span></button>
-            </div>
+            <div class="answer-actions flashcard-controls" id="answer-actions"></div>
 
             <div class="card-jump-row" id="card-jump-row">
-              <label for="card-jump">跳至</label>
+              <label for="card-jump">跳至第</label>
               <input id="card-jump" type="number" min="1" inputmode="numeric" aria-label="跳至卡片">
-              <span id="card-total-label">/ 0</span>
-            </div>
-
-            <div class="session-numbers" id="session-numbers">
-              <span><i class="number-dot good"></i><b>0</b> 已瀏覽</span>
-              <span>可直接按 → 換下一張</span>
+              <span aria-hidden="true">張</span>
             </div>
             <button class="reset-review-button" id="reset-review-progress" type="button">重設溫習紀錄</button>
           </div>
@@ -170,9 +184,9 @@
           <div class="gl-list"></div>
         </section>
         <div id="library-materials">
-        <div class="library-heading"><div><p class="eyebrow">教材資料庫</p><h1 id="library-title">以前學過，隨時搵得返。</h1><p>用日文、假名或中文搜尋。</p></div></div>
+        <div class="library-heading"><div><h1 id="library-title">教材資料庫</h1><p>搜尋課名、句型、生字或教材全文。</p></div></div>
         <div class="library-toolbar">
-          <label class="search-box"><span>⌕</span><input id="search-input" type="search" placeholder="例如：醫生、会社員、N1 は…" aria-label="搜尋教材"></label>
+          <label class="search-box"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><circle cx="10.75" cy="10.75" r="5.75" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m15 15 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><input id="search-input" type="search" placeholder="例如 たら、会社員、聽說" aria-label="搜尋教材" autocomplete="off" spellcheck="false" aria-controls="library-related library-grid"></label>
           <div class="library-filters" aria-label="資料庫篩選">
             <div class="library-filter" data-library-filter="years">
               <button class="filter-trigger" type="button" aria-expanded="false" aria-controls="filter-years-menu"><span>學年</span><b hidden></b><span aria-hidden="true">⌄</span></button>
@@ -190,8 +204,12 @@
           </div>
         </div>
         <div id="active-library-filters" class="active-filter-chips" aria-label="已選條件"></div>
-        <div class="result-summary"><b id="result-count">17 項內容</b><span>Year 1 · Lesson 1</span></div>
-        <div class="library-grid" id="library-grid" aria-live="polite"></div>
+        <div class="library-related" id="library-related" hidden></div>
+        <div class="library-results-tools">
+          <div class="result-summary" role="status" aria-atomic="true"><b id="result-count">正在載入教材…</b><span></span></div>
+          <div id="library-grammar-tools"></div>
+        </div>
+        <div class="library-grid" id="library-grid"></div>
         </div>
       </section>
       <section id="conjugation-view" class="view" aria-labelledby="conjugation-title">
@@ -206,7 +224,7 @@
         <div class="conjugation-selector" id="conjugation-selector" aria-label="選擇詞形"></div>
         <article class="conjugation-rule-card" id="conjugation-rule-card" aria-live="polite"></article>
         <div class="conjugation-toolbar">
-          <label class="search-box"><span>⌕</span><input id="conjugation-search" type="search" placeholder="例如：書きます、書く、かく、write" aria-label="搜尋動詞"></label>
+          <label class="search-box"><span aria-hidden="true">⌕</span><input id="conjugation-search" type="search" placeholder="例如：入る、はいって、書きます" aria-label="搜尋動詞"></label>
           <div class="conjugation-groups" role="group" aria-label="動詞組別"><button data-conjugation-group="ALL" class="active">ALL</button><button data-conjugation-group="I">I組</button><button data-conjugation-group="II">II組</button><button data-conjugation-group="III">III組</button></div>
           <button class="answer-toggle" id="conjugation-answer-toggle">👀 顯示答案</button>
         </div>
@@ -252,8 +270,42 @@
     </section>
     <section class="tools-section account-sync" aria-labelledby="account-sync-title">
       <h3 id="account-sync-title">帳戶與同步</h3>
-      <div id="account-guest-state"><p>進度保存在此裝置。</p><button class="account-button" id="google-login-button" type="button">使用 Google 登入</button><p>登入後可在不同裝置同步學習進度。</p></div>
-      <div id="account-user-state" hidden><b id="account-name"></b><small id="account-email"></small><p class="sync-status" id="sync-status" role="status" aria-live="polite">正在準備同步…</p><div class="tools-actions"><button class="account-button" id="sync-now-button" type="button">立即同步</button><button class="account-button" id="logout-button" type="button">登出</button></div></div>
+      <p>登入後可跨裝置同步閃卡的答對、答錯及收藏紀錄。</p>
+      <p>今日練習、句型辨析、五題補弱及閱讀位置保存在目前的瀏覽器。</p>
+      <div id="account-guest-state"><p>訪客的閃卡紀錄也保存在目前的瀏覽器。</p><button class="account-button" id="google-login-button" type="button">使用 Google 登入</button></div>
+      <div id="account-user-state" hidden><b id="account-name"></b><small id="account-email"></small><p class="sync-status" id="sync-status" role="status" aria-live="polite">正在準備同步…</p><p id="sync-last-fetched"></p><div class="tools-actions"><button class="account-button" id="sync-now-button" type="button">立即同步</button><button class="account-button" id="logout-button" type="button">登出</button></div></div>
+      <p id="progress-damage" role="status" hidden></p>
+      <button id="guest-progress-recover" class="account-button" type="button" hidden>修復訪客閃卡紀錄</button>
+    </section>
+    <section class="tools-section" id="study-backup" aria-labelledby="study-backup-title">
+      <h3 id="study-backup-title">本機學習備份</h3>
+      <p data-study-backup="scope">正在確認帳戶範圍…</p>
+      <p>包括今日練習、句型辨析、五題補弱、閱讀及聆聽練習、口說重練、課內生字卡及文法記憶卡的答題與收藏，以及最近開啟的課堂。只限目前帳戶或訪客在此瀏覽器的紀錄。</p>
+      <p data-study-backup="coverage"></p>
+      <p>同步資料、登入資料、共用紀錄及媒體檔案不在備份內。JSON 未經加密，可能包含輸入的補弱答案及題目或選項文字，請私下保管。</p>
+      <p>課內卡組的顯示設定和搜尋字詞留在此瀏覽器。舊版共用的答題及收藏可在登出後於原課查閱。</p>
+      <div class="tools-actions">
+        <button type="button" data-study-backup="export" disabled>下載備份</button>
+        <button type="button" data-study-backup="choose" disabled>選擇備份檔案</button>
+        <button type="button" data-study-backup="previous" hidden>下載還原前副本</button>
+        <button type="button" data-study-backup="damaged-file" hidden>下載損壞紀錄副本</button>
+      </div>
+      <input type="file" accept=".json,application/json" data-study-backup="file" hidden>
+      <p data-study-backup="status" role="status" tabindex="-1"></p>
+      <div class="study-backup-preview" data-study-backup="preview" aria-labelledby="study-backup-preview-title" hidden>
+        <h4 id="study-backup-preview-title" data-study-backup="preview-title" tabindex="-1">還原預覽</h4>
+        <p data-study-backup="date"></p>
+        <ul data-study-backup="counts"></ul>
+        <p data-study-backup="replace"></p>
+        <div class="study-backup-damaged" data-study-backup="damaged" hidden>
+          <p>目前範圍有無法讀取的本機紀錄。還原前會另存一份原始紀錄副本，包括損壞的內容。原有的還原前副本會保留。原始紀錄副本只供查閱。</p>
+          <label><input type="checkbox" data-study-backup="confirm-damaged"> 我確認先另存原始紀錄副本，再還原備份</label>
+        </div>
+        <div class="tools-actions">
+          <button type="button" data-study-backup="cancel">取消還原</button>
+          <button type="button" class="primary" data-study-backup="confirm">確認取代本機紀錄</button>
+        </div>
+      </div>
     </section>
   </dialog>
   <dialog id="deck-dialog" class="study-dialog" aria-labelledby="deck-dialog-title">
@@ -343,7 +395,7 @@
         document.querySelector('#courses-view [role="status"]').textContent = '正在載入新版 App…';
         await activateCompatibleWorker();
       }
-      await import('./assets/app.bundle.js?v=course-release-1');
+      await import('./assets/app.bundle.js?v=journey-release-1');
     } catch (error) {
       console.error(error);
       const status = document.querySelector('#courses-view [role="status"]');

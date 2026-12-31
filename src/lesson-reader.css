@@ -61,9 +61,6 @@
 
 .reader-sentence[role="button"] {
   cursor: pointer;
-  text-decoration: underline dotted;
-  text-decoration-color: var(--purple);
-  text-underline-offset: .2em;
   border-radius: .2em;
 }
 
@@ -129,6 +126,12 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+@media (max-width: 959px) {
+  #unified-reading-entry .intermediate-nav-right {
+    flex: 0 0 auto;
+  }
 }
 
 .intermediate-course-link {
@@ -531,6 +534,18 @@
 }
 
 /* Soft Sentence Highlight (Replaces busy dotted underlines) */
+.reader-sentence-hint {
+  display: none;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: .85rem;
+}
+
+:is(#intermediate-reader-entry, #unified-reading-entry):has([data-reader-sentences][aria-pressed="true"]:not(:disabled))
+  .reader-sentence-hint:has(+ .reader-body:not([hidden])) {
+  display: block;
+}
+
 #intermediate-reader-entry .reader-sentence[role="button"],
 #unified-reading-entry .reader-sentence[role="button"] {
   text-decoration: none;
@@ -552,6 +567,8 @@
   #intermediate-reader-entry .reader-sentence[role="button"]:not([aria-pressed="true"]):hover,
   #unified-reading-entry .reader-sentence[role="button"]:not([aria-pressed="true"]):hover {
     background: var(--surface-soft);
+    text-decoration: underline solid currentColor;
+    text-underline-offset: .2em;
   }
 }
 
@@ -816,6 +833,101 @@
 
 [data-audio-status]:empty, .intermediate-reader-status:empty {
   display: none;
+}
+
+.intermediate-audio-dock [data-audio-status] { pointer-events: auto; }
+
+@media (max-width: 540px) and (max-height: 720px), (max-width: 959px) and (max-height: 480px) and (orientation: landscape) {
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-mobile-bar { padding-block: 3px; }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-primary-pane { padding-top: 9px; }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-title-block { margin-bottom: 6px; }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-quick-pills {
+    gap: 4px;
+    margin-bottom: 9px;
+    padding-bottom: 7px;
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-quick-pills button {
+    min-height: 44px;
+    padding-inline: 6px;
+    font-size: .8125rem;
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .reader-block {
+    padding: 9px 12px 14px;
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .reader-block-head { margin-bottom: 4px; }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry, #intermediate-listening-entry) .audio-dock-bar {
+    gap: 5px;
+    padding: 3px 5px;
+  }
+  .intermediate-audio-dock .dock-track { height: 14px; }
+  .intermediate-audio-dock :is(.dock-play-btn, .dock-speed-select, .dock-pill) { min-width: 44px; min-height: 44px; }
+}
+
+@media (max-width: 959px) and (max-height: 480px) and (orientation: landscape) {
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) > .intermediate-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-header :is(.intermediate-navigation, [data-intermediate-tabs]) {
+    width: auto;
+    margin-inline: 0;
+    padding-block: 0;
+    min-width: 0;
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry):not([data-reader-mode-state="practice"]) .intermediate-primary-pane {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 8px;
+    align-items: center;
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-primary-pane > :not(.intermediate-title-block, .intermediate-quick-pills) {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-primary-pane .official-reader-title {
+    margin: 0;
+    font-size: 1.45rem;
+    text-align: start;
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-title-block { text-align: start; }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .intermediate-quick-pills {
+    padding: 0;
+    margin-bottom: 6px;
+    border: 0;
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) .reader-sentence-hint {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry, #intermediate-listening-entry) .intermediate-audio-dock:not([hidden]):has([data-audio-status]:not(:empty)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+  }
+  .intermediate-audio-dock .audio-dock-bar { width: 100%; box-sizing: border-box; }
+  .intermediate-audio-dock [data-audio-status]:not(:empty) {
+    margin: 0;
+    padding: 2px 6px;
+    border-radius: 8px;
+    background: var(--paper);
+  }
+}
+
+@media (max-width: 959px) and (max-height: 339px) and (orientation: landscape) {
+  :is(#intermediate-reader-entry[data-view="reading"], #unified-reading-entry) > .intermediate-audio-dock {
+    position: static;
+    width: min(48rem, calc(100% - 24px));
+    box-sizing: border-box;
+    margin: 10px auto 0;
+  }
+  #intermediate-reader-entry[data-view="reading"] {
+    --jpy5-dock-clearance: max(12px, env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .intermediate-source-features {
