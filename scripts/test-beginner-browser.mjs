@@ -25,6 +25,45 @@ const lesson = async (n, module) => {
 };
 const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
   `overflow ${page.url()} at ${page.viewportSize().width}px`);
+async function checkYearLinks(group, year, width) {
+  const rail = group.getByRole('navigation', { name: '按學年瀏覽' });
+  const links = rail.getByRole('link');
+  assert.equal(await links.count(), 4);
+  await rail.evaluate(node => node.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  const layout = await links.evaluateAll(nodes => nodes.map(node => {
+    const rect = node.getBoundingClientRect();
+    const labels = [...node.querySelectorAll('b, .journey-stop-book, .journey-stop-count')];
+    const labelFits = labels.length === 3 && labels.every(label => {
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const lines = [...range.getClientRects()];
+      return lines.length && lines.every(line => line.left >= rect.left - 1 && line.right <= rect.right + 1
+        && line.top >= rect.top - 1 && line.bottom <= rect.bottom + 1);
+    });
+    return {
+      top: rect.top,
+      left: rect.left,
+      right: rect.right,
+      width: rect.width,
+      height: rect.height,
+      tabIndex: node.tabIndex,
+      labelFits,
+      reachable: node.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+    };
+  }));
+  for (const [index, box] of layout.entries()) {
+    const schoolYear = index + 1;
+    const link = rail.getByRole('link', { name: new RegExp(`第 ${schoolYear} 學年`) });
+    const detail = `Year ${schoolYear} at ${width}px while viewing Year ${year}`;
+    assert.equal(await link.getAttribute('href'), `#/courses?year=${schoolYear}`, detail);
+    assert.equal(await link.getAttribute('aria-expanded'), String(year === schoolYear), detail);
+    assert.equal(box.tabIndex, 0, detail);
+    assert.ok(box.width >= 44 && box.height >= 44 && box.reachable && box.labelFits, `${detail} ${JSON.stringify(box)}`);
+    assert.ok(box.left >= 0 && box.right <= width + 1, detail);
+    assert.ok(Math.abs(box.top - layout[0].top) <= 1, detail);
+    if (index) assert.ok(box.left >= layout[index - 1].right - 1, detail);
+  }
+}
 try {
   // Hold back the full data bundle to verify the initial directory independently.
   let release;
@@ -61,8 +100,7 @@ try {
       await group.waitFor();
       const titles = group.locator('.y13-dir-row');
       assert.equal(await titles.count(), [0, 20, 20, 14, 8][year]);
-      const cols = await group.locator('.y13-year-pills').evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length);
-      assert.equal(cols, width <= 540 ? 2 : 4);
+      await checkYearLinks(group, year, width);
       assert.equal(await group.locator('.y13-dir-sub small').count(), [0, 20, 20, 10, 0][year]);
       assert.equal(await group.locator('.lesson-tile, .module-status, .course-hero').count(), 0);
       const select = group.locator('[data-y13-home-select]');
@@ -203,16 +241,19 @@ try {
   }
   await el('#start-lesson-exercises').click();
   for (let i = 0; i < 5; i++) {
+    await el('#reveal-remedial-options').click();
     await el('[data-answer="o0"]').click();
-    await el('.feedback-example').waitFor();
+    await el('#question-feedback-title').waitFor();
     if (i === 0) {
       await page.reload();
+      await el('#question-feedback-title').waitFor();
+      await el('.remedial-evidence > summary').click();
       await el('.feedback-example').waitFor();
     }
     await fits();
     await el('#next-question').click();
   }
-  assert.match(await el('.remedial-result').innerText(), /5 \/ 5/);
+  assert.match(await el('.remedial-result').innerText(), /獨立答中 0 題 · 看選項後答中 5 題/);
   for (const n of [20, 25, 40, 50, 54]) {
     await lesson(n, 'grammar');
     const next = el('.y13-neighbour-link').last();

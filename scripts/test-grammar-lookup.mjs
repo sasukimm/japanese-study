@@ -97,8 +97,13 @@ try {
     await fits();
   }
   await page.goto(base+'#/lesson/y4-intermediate-1-l05/grammar');
-  await el('#source-y4-l5-g006 a[href="#/lesson/y2-beginner-2-l32/grammar"]').click();
-  await el('#source-y2-l32-g001').waitFor();
+  const citedRoute = '#/lesson/y2-beginner-2-l32/grammar?item=y2-l32-g002';
+  const citation = el('#source-y4-l5-g006').getByRole('link',{name:'初級 II 第 32 課 · でしょう（推量）',exact:true});
+  assert.equal(await citation.getAttribute('href'),citedRoute);
+  await citation.click();
+  await page.waitForURL(base+citedRoute);
+  await page.waitForFunction(() => document.activeElement.id==='source-y2-l32-g002');
+  await fits();
   assert.deepEqual(errors,[]);
   console.log('All 327 references passed search, topics, original lesson focus and route checks.');
 } finally {

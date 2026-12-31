@@ -71,6 +71,7 @@ export function mountReaderShell(host, metadata, module) {
       <p class="intermediate-reader-status" data-audio-loading role="status">正在載入課文…</p>
       <button type="button" class="jpy5-secondary-btn" data-reader-retry hidden>重新載入課文</button>
       <button type="button" class="jpy5-primary-btn" data-reader-sign-in hidden>用 Google 登入</button>
+      <p class="reader-sentence-hint">點擊句子播放該句。</p>
       <article id="intermediate-reading-text" class="reader-body" lang="ja" aria-label="${html(title)}" hidden></article>
       <details data-reader-extension hidden>
         <summary>App 原創延伸閱讀及練習</summary>
@@ -183,6 +184,7 @@ export function mountReaderShell(host, metadata, module) {
       <p class="intermediate-reader-status" data-audio-loading role="status">正在載入課文…</p>
       <button type="button" data-reader-retry hidden>重新載入課文</button>
       <button type="button" class="course-primary" data-reader-sign-in hidden>用 Google 登入</button>
+      <p class="reader-sentence-hint">點擊句子播放該句。</p>
       <article id="intermediate-reading-text" class="reader-body" lang="ja" aria-label="${html(title)}" hidden></article>
       <div class="intermediate-next-cta" data-reader-next-cta hidden>
         <p>讀完課文了嗎？試試課後理解練習鞏固記憶。</p>

@@ -51,14 +51,17 @@ try {
 
   await page.locator('[data-practice-mode="exam"]').click();
   await page.locator('[data-practice-action="restart"]').click();
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     await hideNotes();
     await page.getByRole('radio').first().check();
     await page.locator('[data-practice-answer] button[type=submit]').click();
   }
-  assert(await toggle.isVisible());
-  await page.locator('.rp-results details').first().locator('summary').click();
-  await hits.first().waitFor();
+  await toggle.waitFor();
+  const results = page.locator('.rp-results details');
+  assert.equal(await results.count(), 4);
+  const annotatedResult = results.filter({ hasText: '遙話自己喺邊度？' });
+  await annotatedResult.locator('summary').click();
+  await annotatedResult.locator('[data-grammar-hit]').first().waitFor();
   await page.locator('[data-practice-action="restart"]').click();
   await hideNotes();
   await page.evaluate(() => window.practice.dispose());

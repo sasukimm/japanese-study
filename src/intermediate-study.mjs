@@ -1,8 +1,23 @@
 import { courseUrl, lessonUrl, MODULES } from './course-catalog.mjs';
 import { intermediateReadingLessons } from './intermediate-reading-lessons.mjs';
 import { bindJpy5Header, CIRCLED_NUMBERS, GEAR_ICON_SVG, isJpy5PilotLesson, mountJpy5Directory, readPilotTextSize, renderJpy5Header } from './jpy5-pilot.mjs';
-import { escapeHtml as html, renderStudyValue, studyDetailsHtml, cardExample } from './study-content.mjs';
+import { escapeHtml as html, renderStudyValue, studyDetailsHtml, cardExample, studyEditorialNotesHtml, studyExampleHtml, studyPatternClarificationHtml, studyQuestionExampleHtml, studyQuestionExplanationHtml, studySupplement } from './study-content.mjs';
+import { courseGrammarLinksHtml, courseGrammarNoteHtml } from './grammar-study-links.mjs';
+import { studyVocabularyExampleHtml } from './study-vocabulary-examples.mjs';
+import { rememberVocabularyContrastReturn, returningVocabularyContrast, vocabularyContrastHtml } from './vocabulary-contrast.mjs';
+import { questionOptionText, questionPromptText, sourceCategory, sourcePattern, visibleSourceNotes } from './source-clarifications.mjs';
 import { updatePracticeGrammar, clearPracticeGrammar } from './practice-grammar.mjs';
+import { adaptPracticeQuestion } from './remedial.mjs';
+import { bindLessonExerciseLaunches, lessonExerciseChoices } from './lesson-exercise-entry.mjs';
+import { createLessonWorkbook, hasWorkbookGrades } from './lesson-workbook-storage.mjs';
+
+function practiceQuestions(questions, lessonQuestions) {
+  return questions.map(question => adaptPracticeQuestion(
+    lessonQuestions.find(original => original.id === question.id) || question, lessonQuestions));
+}
+
+const exerciseExplanation = question => question.contrastZh
+  ? `<p data-grammar-context="feedback">${html(question.contrastZh)}</p>` : studyQuestionExplanationHtml(question);
 
 const TEXT_SIZE_KEY = 'jp-study-intermediate-reader-text-size-v1';
 const THEME_KEY = 'jp-study-theme';
@@ -46,6 +61,175 @@ function reviewBadge(record) {
   return parts.join('');
 }
 
+function lessonWorkbook(root, options, key, type) {
+  const notice = root.ownerDocument.createElement('p');
+  notice.className = 'lesson-workbook-notice';
+  notice.setAttribute('role', 'status');
+  notice.hidden = true;
+  root.querySelector('header')?.after(notice);
+  return createLessonWorkbook({
+    lesson: key, type, getAccount: options.getAccountId || (() => null),
+    getScopeVersion: options.getWorkbookScopeVersion || (() => 0),
+    isReady: options.isWorkbookScopeReady || (() => true),
+    onIssue(message) {
+      notice.hidden = !message;
+      notice.textContent = message;
+    }
+  });
+}
+
+const lessonGradeLabel = grade => grade === 'right' ? ' · ✓ 已答對' : grade === 'wrong' ? ' · ✕ 待重溫' : '';
+
+function renderWorkbookMark(progress, item, starButton, starIcon) {
+  const starred = progress.stars.has(item.id);
+  starButton.setAttribute('aria-pressed', String(starred));
+  starIcon.textContent = starred ? '★' : '☆';
+}
+
+function renderVocabularyMarks(progress, item, index, total, kicker, starButton, starIcon) {
+  const category = sourceCategory(item);
+  kicker.textContent = `${index + 1} / ${total}${item.section ? ` · ${item.section}` : ''}${category ? ` · ${category}` : ''}${lessonGradeLabel(progress.status[item.id])}`;
+  renderWorkbookMark(progress, item, starButton, starIcon);
+}
+
+function refreshVocabularyListMarks(list, progress, descriptive) {
+  for (const row of list.querySelectorAll('[data-pick-word]')) {
+    const id = row.dataset.pickWord;
+    const grade = progress.status[id];
+    const label = row.querySelector('[data-workbook-row-grade]');
+    row.querySelector('[data-workbook-row-star]').hidden = !progress.stars.has(id);
+    label.hidden = !grade;
+    label.classList.toggle('is-ok', grade === 'right');
+    label.classList.toggle('is-err', grade === 'wrong');
+    label.textContent = grade === 'right' ? (descriptive ? '✓ 已答對' : '✓') : (descriptive ? '✕ 待重溫' : '✕');
+  }
+}
+
+function mountWorkbookReview(host, queue, store, records, progress, signal) {
+  if (!queue || !host) return () => {};
+  const panel = host.ownerDocument.createElement('div');
+  panel.className = 'lesson-workbook-review';
+  panel.innerHTML = `<p>課內與跨課閃卡各自記錄答題和收藏。加入練習清單只會安排重溫。</p>
+    <button type="button" data-workbook-queue aria-disabled="true">將本課答錯的卡加入練習清單</button>
+    <p role="status" data-workbook-queue-status></p>`;
+  host.after(panel);
+  const button = panel.querySelector('button');
+  const status = panel.querySelector('[role="status"]');
+  const current = () => !signal.aborted && store.stillCurrent();
+  const candidates = () => current() ? records.flatMap(({ id }) => {
+    if (progress.status[id] !== 'wrong') return [];
+    const queued = queue.read(id);
+    return queued && (!queued.day || queued.available === false) ? [id] : [];
+  }) : [];
+  let busy = false;
+  function paint() {
+    const count = candidates().length;
+    button.setAttribute('aria-disabled', String(busy || !count));
+    button.textContent = count ? `將 ${count} 張答錯卡加入練習清單` : '將本課答錯的卡加入練習清單';
+  }
+  button.addEventListener('click', async () => {
+    if (busy) return;
+    const ids = candidates();
+    if (!ids.length) return;
+    busy = true;
+    paint();
+    let success = 0;
+    for (const id of ids) {
+      if (!current()) break;
+      try {
+        const result = await queue.add(id, current);
+        if (result?.available && result.day) success++;
+      } catch { /* Report any unsaved items after the batch. */ }
+    }
+    busy = false;
+    if (!current()) return;
+    status.textContent = success === ids.length ? `已將 ${success} 張卡加入清單，可在今日練習查看。`
+      : `已排入 ${success} 張卡，${ids.length - success} 張未能儲存排程。`;
+    paint();
+  }, { signal });
+  const view = host.ownerDocument.defaultView;
+  for (const event of ['jp-study-daily-queue-changed', 'jp-study-daily-materials-ready']) {
+    view.addEventListener(event, paint, { signal });
+  }
+  view.addEventListener('storage', event => {
+    if (event.key === null || event.key === queue.key()) paint();
+  }, { signal });
+  paint();
+  return paint;
+}
+
+function mountVocabularySource(after) {
+  const source = after.ownerDocument.createElement('div');
+  source.className = 'study-vocabulary-source';
+  source.hidden = true;
+  source.innerHTML = `<p class="source-note"></p><details class="study-source-original">
+    <summary>查看原始檔名</summary><p></p>
+  </details>`;
+  after.after(source);
+  const label = source.querySelector('.source-note');
+  const details = source.querySelector('details');
+  const filename = details.querySelector('p');
+  let activeId;
+  return (item, revealed) => {
+    if (item?.id !== activeId) {
+      activeId = item?.id;
+      details.open = false;
+      const title = item?.lesson ? `第 ${item.lesson} 課學校詞彙表` : '學校詞彙表';
+      label.textContent = `來源：${title}${item?.source?.page ? ` · 第 ${item.source.page} 頁` : ''}`;
+      filename.textContent = item?.source?.filename || '';
+    }
+    source.hidden = !(revealed && item?.source?.filename);
+  };
+}
+
+function showLegacyWorkbook(host, store, records, onCopy) {
+  const old = store.legacy();
+  if (!host || !old) return;
+  const details = host.ownerDocument.createElement('details');
+  details.className = 'lesson-workbook-legacy';
+  const progress = old.progress;
+  const materialById = new Map(records.map(record => [record.id, record]));
+  const ids = progress ? [...new Set([...Object.keys(progress.status), ...progress.stars])] : [];
+  const items = ids.map(key => {
+    const record = materialById.get(key);
+    const name = record?.kanji || record?.kana || (record && sourcePattern(record)) || key;
+    const grade = progress.status[key] === 'right' ? '答對' : progress.status[key] === 'wrong' ? '待重溫' : '';
+    const labels = [grade, progress.stars.includes(key) ? '已收藏' : ''].filter(Boolean).join('、');
+    return `<li><span lang="ja">${html(name)}</span> · ${html(labels)}</li>`;
+  });
+  details.innerHTML = `<summary>查看舊版共用紀錄</summary>
+    <p>這些紀錄未有指定使用者，只留在這個瀏覽器。可複製到尚未作答或收藏的訪客閃卡，舊版紀錄會保留。</p>
+    ${progress ? (items.length ? `<ul>${items.join('')}</ul>` : '<p>沒有舊版答題或收藏。</p>')
+      : '<p>未能讀取舊版紀錄，原有資料已保留。</p>'}
+    ${items.length ? '<button type="button">複製到訪客的本課閃卡</button><p role="status"></p>' : ''}`;
+  host.append(details);
+  const copy = details.querySelector('button');
+  if (!copy) return;
+  const status = details.querySelector('[role="status"]');
+  const copied = () => {
+    copy.disabled = true;
+    status.textContent = '本課已有訪客答題或收藏，舊版紀錄仍可查閱。';
+  };
+  if (hasWorkbookGrades(store.state)) copied();
+  copy.addEventListener('click', async () => {
+    copy.disabled = true;
+    try {
+      const next = await store.copyLegacy(old);
+      if (!details.isConnected) return;
+      if (!next) {
+        status.textContent = '本課紀錄已變更。請重新開啟本課後再試。';
+        return;
+      }
+      onCopy(next);
+      status.textContent = '已複製到訪客閃卡。舊版紀錄仍保存在此瀏覽器。';
+    } catch {
+      if (!details.isConnected) return;
+      copy.disabled = false;
+      status.textContent = '未能儲存複製的紀錄。';
+    }
+  });
+}
+
 export function renderIntermediateStudy(host, options) {
   if (isJpy5PilotLesson(options?.metadata?.key)) {
     return renderJpy5PilotStudy(host, options);
@@ -60,6 +244,7 @@ export function renderIntermediateStudy(host, options) {
     reviewProgress = { cards: {} },
     itemId = null,
     openReview,
+    startLessonExercises,
     openTools,
     savePosition,
     speak
@@ -67,6 +252,7 @@ export function renderIntermediateStudy(host, options) {
   const { key, year, course, lesson: lessonNumber, title, previousKey, nextKey } = metadata;
   const lifecycle = new AbortController();
   const listen = (el, ev, fn) => el?.addEventListener(ev, fn, { signal: lifecycle.signal });
+  let refreshWorkbook;
 
   let size = readSavedSize();
   const root = host.ownerDocument.createElement('section');
@@ -197,7 +383,7 @@ export function renderIntermediateStudy(host, options) {
 
   // ===== 1. VOCABULARY (JPY5 Workbook Design: Hero Flip Card + 5-Action Bar + Settings Dialog + Searchable List) =====
   if (type === 'vocabulary') {
-    const STORAGE_KEY = `jp-study-vocab-wb-v2:${key}`;
+    const store = lessonWorkbook(root, options, key, type);
     const SPEAKER_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>';
     const speakWord = item => {
       if (!item) return;
@@ -214,30 +400,12 @@ export function renderIntermediateStudy(host, options) {
         window.speechSynthesis?.speak(u);
       } catch {}
     };
-    const loadWbState = () => {
-      try {
-        const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-        return {
-          status: raw.status && typeof raw.status === 'object' ? raw.status : {},
-          stars: new Set(Array.isArray(raw.stars) ? raw.stars : []),
-          direction: raw.direction === 'normal' ? 'normal' : 'reverse',
-          shuffled: Boolean(raw.shuffled)
-        };
-      } catch {
-        return { status: {}, stars: new Set(), direction: 'reverse', shuffled: false };
-      }
+    const raw = store.state;
+    const wb = {
+      status: raw.status, stars: new Set(raw.stars),
+      direction: raw.direction === 'normal' ? 'normal' : 'reverse', shuffled: Boolean(raw.shuffled)
     };
-    const wb = loadWbState();
-    const saveWbState = () => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({
-          status: wb.status,
-          stars: [...wb.stars],
-          direction: wb.direction,
-          shuffled: wb.shuffled
-        }));
-      } catch {}
-    };
+    const saveWbState = () => store.save({ ...wb, stars: [...wb.stars] });
 
     const SECTION_DEFS = [
       { id: 'all', label: '全部', match: () => true },
@@ -378,6 +546,8 @@ export function renderIntermediateStudy(host, options) {
     const summaryEl = mainSlot.querySelector('[data-vocab-summary]');
     const jumpInput = mainSlot.querySelector('[data-vocab-jump]');
     const jumpTotalEl = mainSlot.querySelector('[data-vocab-jump-total]');
+    const showSource = mountVocabularySource(mainSlot.querySelector('.vocab-wb-foot'));
+    let paintReview = () => {};
 
     function rebuildDeck(keepId = null) {
       const sec = SECTION_DEFS.find(s => s.id === activeSection) || SECTION_DEFS[0];
@@ -397,7 +567,7 @@ export function renderIntermediateStudy(host, options) {
       renderSummary();
     }
 
-    function renderSummary() {
+    function renderSummary({ keepJump = false } = {}) {
       const rightCount = records.filter(r => wb.status[r.id] === 'right').length;
       const wrongCount = records.filter(r => wb.status[r.id] === 'wrong').length;
       const starCount = wb.stars.size;
@@ -409,12 +579,14 @@ export function renderIntermediateStudy(host, options) {
         ? `第 ${currentIdx + 1} / ${deck.length} 張 · 答對 ${rightCount} · 答錯 ${wrongCount} · 收藏 ${starCount}`
         : `目前篩選無符合詞彙（共 ${records.length} 詞）`;
       jumpInput.max = String(Math.max(1, deck.length));
-      jumpInput.value = deck.length ? String(currentIdx + 1) : '';
+      if (!keepJump) jumpInput.value = deck.length ? String(currentIdx + 1) : '';
       jumpTotalEl.textContent = `/ ${deck.length}`;
+      paintReview();
     }
 
     function renderCard() {
       const item = deck[currentIdx];
+      showSource(item, flipped);
       if (!item) {
         kickerEl.textContent = '沒有符合條件的卡片';
         frontEl.innerHTML = '<p class="vocab-wb-empty">請在「設定」切換回「全部」或其他分類。</p>';
@@ -428,9 +600,7 @@ export function renderIntermediateStudy(host, options) {
       }
       cardBtn.disabled = false;
       hintEl.hidden = false;
-      const st = wb.status[item.id];
-      const stLabel = st === 'right' ? ' · ✓ 已答對' : st === 'wrong' ? ' · ✕ 待重溫' : '';
-      kickerEl.textContent = `${currentIdx + 1} / ${deck.length}${item.section ? ` · ${item.section}` : ''}${item.category ? ` · ${item.category}` : ''}${stLabel}`;
+      renderVocabularyMarks(wb, item, currentIdx, deck.length, kickerEl, starBtn, starIcon);
 
       const showKanjiFirst = wb.direction === 'reverse' && item.kanji;
       const frontMain = showKanjiFirst ? item.kanji : (item.kana || item.kanji);
@@ -439,14 +609,11 @@ export function renderIntermediateStudy(host, options) {
       frontEl.innerHTML = `<div class="vocab-front-main" lang="ja">${html(frontMain)}</div>`;
       backEl.innerHTML = `${backPrimary ? `<div class="vocab-back-alt" lang="ja">${html(backPrimary)}</div>` : ''}
         <div class="vocab-back-zh">${html(item.meaningZh || '')}</div>
-        ${studyDetailsHtml(item)}`;
+        ${studyDetailsHtml(item, { showSource: false })}`;
       backEl.hidden = !flipped;
       cardBtn.setAttribute('aria-expanded', String(flipped));
       hintEl.textContent = flipped ? '點擊或按 Space 回到正面' : '點擊或按 Space 翻面';
 
-      const starred = wb.stars.has(item.id);
-      starBtn.setAttribute('aria-pressed', String(starred));
-      starIcon.textContent = starred ? '★' : '☆';
       renderSummary();
     }
 
@@ -456,7 +623,7 @@ export function renderIntermediateStudy(host, options) {
       const filtered = records.filter(item => {
         if (!sec.match(item)) return false;
         if (!q) return true;
-        return [item.kanji, item.kana, item.meaningZh, item.category]
+        return [item.kanji, item.kana, item.meaningZh, sourceCategory(item)]
           .some(v => typeof v === 'string' && v.toLowerCase().includes(q));
       });
       listCountEl.textContent = `顯示 ${filtered.length} / ${records.length} 詞`;
@@ -476,14 +643,15 @@ export function renderIntermediateStudy(host, options) {
               ${item.kanji && item.kana && item.kanji !== item.kana ? `<span class="vocab-list-kana" lang="ja">${html(item.kana)}</span>` : ''}
               <span class="vocab-list-zh">${html(item.meaningZh || '')}</span>
               <span class="vocab-list-meta">
-                ${item.category ? `<span>${html(item.category)}</span>` : ''}
+                ${sourceCategory(item) ? `<span>${html(sourceCategory(item))}</span>` : ''}
                 ${item.section ? `<span>${html(item.section)}</span>` : ''}
-                ${starred ? '<span class="is-star">★</span>' : ''}
-                ${st === 'right' ? '<span class="is-ok">✓</span>' : st === 'wrong' ? '<span class="is-err">✕</span>' : ''}
+                <span class="is-star" data-workbook-row-star${starred ? '' : ' hidden'}>★</span>
+                <span class="${st === 'right' ? 'is-ok' : 'is-err'}" data-workbook-row-grade${st ? '' : ' hidden'}>${st === 'right' ? '✓' : '✕'}</span>
               </span>
             </div>
           </button>
           <button type="button" class="vocab-wb-speak-btn" data-speak-word="${html(item.id)}" aria-label="朗讀 ${html(item.kanji || item.kana)}" title="朗讀發音">${SPEAKER_SVG}</button>
+          ${studyVocabularyExampleHtml(item, {collapsible:true})}
         </div>`;
       }).join('');
     }
@@ -496,8 +664,8 @@ export function renderIntermediateStudy(host, options) {
       if (!listPanel.hidden) renderWordList();
     }
 
-    listen(cardBtn, 'click', () => {
-      if (!deck.length) return;
+    listen(cardBtn, 'click', event => {
+      if (!deck.length || event.target.closest('.library-details, .study-source-original')) return;
       flipped = !flipped;
       renderCard();
     });
@@ -531,7 +699,7 @@ export function renderIntermediateStudy(host, options) {
     });
 
     listen(document, 'keydown', event => {
-      if (settingsDialog.open) return;
+      if (settingsDialog.open || event.target.closest?.('.lesson-workbook-review, .lesson-workbook-legacy, .library-details, .study-vocabulary-source')) return;
       const tag = event.target?.tagName;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
       if (event.code === 'Space') {
@@ -637,6 +805,22 @@ export function renderIntermediateStudy(host, options) {
 
     if (itemId) rebuildDeck(itemId);
     else rebuildDeck();
+    paintReview = mountWorkbookReview(mainSlot.querySelector('.vocab-wb-foot'), options.queueLessonCards, store, records, wb, lifecycle.signal);
+    refreshWorkbook = () => {
+      const progress = store.refresh();
+      if (!progress) return;
+      wb.status = progress.status;
+      wb.stars = new Set(progress.stars);
+      const item = deck[currentIdx];
+      if (item) renderVocabularyMarks(wb, item, currentIdx, deck.length, kickerEl, starBtn, starIcon);
+      renderSummary({ keepJump: true });
+      refreshVocabularyListMarks(listEl, wb, false);
+    };
+    showLegacyWorkbook(mainSlot.querySelector('[data-vocab-card-col]'), store, records, progress => {
+      wb.status = { ...progress.status };
+      wb.stars = new Set(progress.stars);
+      rebuildDeck();
+    });
   }
 
   // ===== 2. GRAMMAR =====
@@ -655,7 +839,7 @@ export function renderIntermediateStudy(host, options) {
         <ol>
           ${records.map((item, idx) => `<li><button type="button" data-jump-grammar="source-${html(item.id)}">
             <span>${String(idx + 1).padStart(2, '0')}</span>
-            <span lang="ja">${html(item.pattern || item.title || '')}</span>
+            <span lang="ja">${html(sourcePattern(item) || item.title)}</span>
           </button></li>`).join('')}
         </ol>
       </aside>
@@ -673,16 +857,17 @@ export function renderIntermediateStudy(host, options) {
             <span class="study-grammar-num">文法 ${String(idx + 1).padStart(2, '0')}</span>
             <span class="study-badges">${reviewBadge(rec)}</span>
           </div>
-          <h2 class="study-grammar-pattern" lang="ja">${html(item.pattern || item.title || '')}</h2>
+          <h2 class="study-grammar-pattern" lang="ja">${html(sourcePattern(item) || item.title)}</h2>
+          ${examples.length ? studyPatternClarificationHtml(item) : ''}
           ${item.meaningZh ? `<p class="study-grammar-meaning">${html(item.meaningZh)}</p>` : ''}
           ${item.explanationZh ? `<p class="study-grammar-explain">${html(item.explanationZh)}</p>` : ''}
           ${examples.length ? `<div class="study-grammar-examples">
             ${examples.map(ex => `<div class="study-example-row">
-              <p class="study-ex-ja" lang="ja">${html(ex.ja || '')}</p>
-              ${ex.zh ? `<p class="study-ex-zh"${hideExampleZh ? ' hidden' : ''}>${html(ex.zh)}</p>` : ''}
+              ${studyExampleHtml(item, ex, {jaClass:'study-ex-ja', zhClass:'study-ex-zh', hideZh:hideExampleZh})}
             </div>`).join('')}
           </div>` : ''}
-          ${!examples.length ? studyDetailsHtml(item) : ''}
+          ${examples.length ? studyEditorialNotesHtml(item) : studyDetailsHtml(item)}
+          ${courseGrammarLinksHtml(item)}
           <div class="study-card-foot">
             <button type="button" class="study-mini-action" data-material-review="${html(item.id)}">溫習這張卡 →</button>
           </div>
@@ -746,14 +931,15 @@ export function renderIntermediateStudy(host, options) {
             : lessonQuestions
       );
       const count = customList ? customList.length : (modeName === 'all10' ? 10 : 5);
-      activeQs = shuffle(pool).slice(0, Math.min(count, pool.length));
+      activeQs = practiceQuestions(shuffle(pool).slice(0, Math.min(count, pool.length)), lessonQuestions);
       qIdx = 0;
       chosenId = null;
       results = [];
       renderQuiz();
     }
 
-    mainSlot.innerHTML = `<div class="study-quiz-layout">
+    mainSlot.innerHTML = lessonExerciseChoices({ available: lesson.modules.exercises?.available, originalCount: lessonQuestions.length })
+      + `<details data-lesson-quiz-fallback><summary class="lesson-exercise-button">設定本頁測驗</summary><div class="study-quiz-layout">
       <div class="study-quiz-main">
         <div class="study-filter-chips" data-quiz-modes role="group" aria-label="選擇練習模式">
           <button type="button" data-qmode="quick5" aria-pressed="true">⚡ 快速 5 題</button>
@@ -774,7 +960,8 @@ export function renderIntermediateStudy(host, options) {
           </div>
         </div>
       </aside>
-    </div>`;
+    </div></details>`;
+    bindLessonExerciseLaunches(mainSlot, startLessonExercises, lifecycle.signal);
 
     const stageEl = mainSlot.querySelector('[data-quiz-stage]');
     mainSlot.querySelectorAll('[data-qmode]').forEach(btn => {
@@ -808,10 +995,10 @@ export function renderIntermediateStudy(host, options) {
           </div>
           <ol class="study-summary-list">
             ${results.map((r, i) => `<li class="${r.correct ? 'is-ok' : 'is-err'}" data-grammar-source-id="${html(r.q.sourceId)}">
-              <span>${r.correct ? '✓' : '✗'} 第 ${i + 1} 題：<span data-grammar-context="question">${html(r.q.prompt)}</span></span>
-              <small>正確答案：<span data-grammar-context="answer">${html(r.q.options.find(o => o.id === r.q.answerId)?.text || '')}</span></small>
-              ${r.q.explanationZh ? `<p data-grammar-context="feedback">${html(r.q.explanationZh)}</p>` : ''}
-              ${r.q.example?.ja ? `<p lang="ja" data-grammar-context="example" data-grammar-source-id="${html(r.q.exampleSourceId)}">${html(r.q.example.ja)}</p><p>${html(r.q.example.zh || '')}</p>` : ''}
+              <span>${r.correct ? '✓' : '✗'} 第 ${i + 1} 題：<span data-grammar-context="question">${html(questionPromptText(r.q))}</span></span>
+              <small>正確答案：<span data-grammar-context="answer">${html(questionOptionText(r.q, r.q.options.find(o => o.id === r.q.answerId)))}</span></small>
+              ${exerciseExplanation(r.q)}
+              ${studyQuestionExampleHtml(r.q)}
             </li>`).join('')}
           </ol>
         </article>`;
@@ -833,7 +1020,7 @@ export function renderIntermediateStudy(host, options) {
           <span>答對 ${results.filter(r => r.correct).length} 題</span>
         </div>
         <div class="study-quiz-bar"><span style="width:${pct}%"></span></div>
-        <h2 class="study-quiz-prompt" lang="ja" data-grammar-context="question">${html(q.prompt)}</h2>
+        <h2 class="study-quiz-prompt" lang="ja" data-grammar-context="question">${html(questionPromptText(q))}</h2>
         <div class="study-quiz-options">
           ${q.options.map((opt, idx) => {
             let cls = 'study-quiz-opt';
@@ -843,14 +1030,14 @@ export function renderIntermediateStudy(host, options) {
             }
             return `<${answered ? 'div' : 'button'} ${answered ? '' : `type="button" data-opt-id="${html(opt.id)}"`} class="${cls}">
               <span class="opt-letter">${String.fromCharCode(65 + idx)}</span>
-              <span data-grammar-context="answer">${html(opt.text)}</span>
+              <span data-grammar-context="answer">${html(questionOptionText(q, opt))}</span>
             </${answered ? 'div' : 'button'}>`;
           }).join('')}
         </div>
         ${answered ? `<div class="study-quiz-feedback ${isCorrect ? 'is-ok' : 'is-err'}">
-          <strong>${isCorrect ? '✓ 答對了！' : `✗ 正確答案：<span data-grammar-context="answer">${html(q.options.find(o => o.id === q.answerId)?.text || '')}</span>`}</strong>
-          ${q.explanationZh ? `<p data-grammar-context="feedback">${html(q.explanationZh)}</p>` : ''}
-          ${q.example?.ja ? `<blockquote><p lang="ja" data-grammar-context="example" data-grammar-source-id="${html(q.exampleSourceId)}">${html(q.example.ja)}</p><p>${html(q.example.zh || '')}</p></blockquote>` : ''}
+          <strong>${isCorrect ? '✓ 答對了！' : `✗ 正確答案：<span data-grammar-context="answer">${html(questionOptionText(q, q.options.find(o => o.id === q.answerId)))}</span>`}</strong>
+          ${exerciseExplanation(q)}
+          ${q.example?.ja ? `<blockquote>${studyQuestionExampleHtml(q)}</blockquote>` : ''}
           <div class="study-feedback-foot">
             <a href="${sourceHref}">回看本課${MODULES[q.module] || '教材'}來源 →</a>
             <button type="button" class="course-primary" data-next-q>${qIdx + 1 === activeQs.length ? '查看練習成績 →' : '下一題 →'}</button>
@@ -873,7 +1060,9 @@ export function renderIntermediateStudy(host, options) {
       }, { signal: lifecycle.signal });
     }
 
-    startQuiz('quick5');
+    listen(mainSlot.querySelector('[data-lesson-quiz-fallback]'), 'toggle', event => {
+      if (event.currentTarget.open && !stageEl.hasChildNodes()) startQuiz('quick5');
+    });
   }
 
   let focusTarget = titleEl;
@@ -881,12 +1070,13 @@ export function renderIntermediateStudy(host, options) {
     const specific = root.querySelector(`#source-${CSS.escape(itemId)}`);
     if (specific) {
       focusTarget = specific;
-      requestAnimationFrame(() => specific.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+      if (type !== 'grammar') requestAnimationFrame(() => specific.scrollIntoView({ behavior: 'smooth', block: 'center' }));
     }
   }
 
   return {
     focusTarget,
+    refreshWorkbook,
     dispose() {
       lifecycle.abort();
     }
@@ -895,7 +1085,8 @@ export function renderIntermediateStudy(host, options) {
 
 function parseVerifiedGrammarDetails(item) {
   const rawMeaning = (item.meaningZh || '').trim();
-  const notes = Array.isArray(item.notes) ? item.notes.filter(n => typeof n === 'string' && n.trim()) : [];
+  const visibleNotes = visibleSourceNotes(item);
+  const notes = Array.isArray(visibleNotes) ? visibleNotes.filter(n => typeof n === 'string' && n.trim()) : [];
   let formation = '';
   let meaning = rawMeaning;
 
@@ -924,13 +1115,6 @@ function parseVerifiedGrammarDetails(item) {
 
   const extraNotes = notes.filter(n => n !== formation && n !== rawMeaning);
   const comparisons = [];
-  for (const n of extraNotes) {
-    if (n.includes('初級I第21課')) {
-      comparisons.push({ text: n, href: lessonUrl('y2-beginner-1-l21', 'grammar'), linkLabel: '初級 I 第 21 課' });
-    } else if (n.includes('初級II第32課')) {
-      comparisons.push({ text: n, href: lessonUrl('y2-beginner-2-l32', 'grammar'), linkLabel: '初級 II 第 32 課' });
-    }
-  }
   if (item.id === 'y4-l5-g002') {
     comparisons.push({ text: '同課相關句型：比較「05 …のだろうか」（疑問／委婉詢問）與「07 …だろう・…だろうと思う」（推量）。', anchorId: 'source-y4-l5-g007' });
   } else if (item.id === 'y4-l5-g007') {
@@ -939,8 +1123,7 @@ function parseVerifiedGrammarDetails(item) {
     comparisons.push({ text: '同課相關句型：比較「02 …んじゃない？」與「05 …のだろうか」。', anchorId: 'source-y4-l5-g002' });
   }
 
-  const cleanNotes = extraNotes.filter(n => !n.includes('初級I第21課') && !n.includes('初級II第32課'));
-  return { formation, meaning: meaning || rawMeaning, notes: cleanNotes, comparisons };
+  return { formation, meaning: meaning || rawMeaning, notes: extraNotes, comparisons };
 }
 
 function renderJpy5PilotStudy(host, {
@@ -953,9 +1136,14 @@ function renderJpy5PilotStudy(host, {
   lessonQuestions = [],
   itemId = null,
   openReview,
+  startLessonExercises,
   openTools,
   savePosition,
-  speak
+  speak,
+  getAccountId,
+  getWorkbookScopeVersion,
+  isWorkbookScopeReady,
+  queueLessonCards
 }) {
   const { key, course, lesson: lessonNumber, title, previousKey, nextKey } = metadata;
   const lifecycle = new AbortController();
@@ -1016,13 +1204,16 @@ function renderJpy5PilotStudy(host, {
   const slot = root.querySelector('[data-jpy5-study-slot]');
   const shortcutsEl = root.querySelector('[data-jpy5-footer-shortcuts]');
   const sourceTextEl = root.querySelector('[data-jpy5-source-text]');
+  const workbookOptions = { getAccountId, getWorkbookScopeVersion, isWorkbookScopeReady };
   let dirCtrl = null;
+  let refreshWorkbook;
+  let vocabularyContrastFocus = null;
 
   // =========================================================================
   // 1. VOCABULARY (生字卡 | 詞表與搜尋; 老師副詞 hidden until available)
   // =========================================================================
   if (type === 'vocabulary') {
-    const STORAGE_KEY = `jp-study-vocab-wb-v2:${key}`;
+    const store = lessonWorkbook(root, workbookOptions, key, type);
     const splitMedia = window.matchMedia('(min-width: 960px)');
     sourceTextEl.textContent = `大家的日本語 ${course}，第 ${lessonNumber} 課學校詞彙表（共 ${records.length} 詞）。翻卡進度與收藏儲存在本機瀏覽器。`;
     shortcutsEl.innerHTML = `<button type="button" data-open-global-deck>開啟跨課閃卡 →</button>`;
@@ -1047,24 +1238,15 @@ function renderJpy5PilotStudy(host, {
       } catch {}
     };
 
-    const loadState = () => {
-      try {
-        const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-        return {
-          status: raw.status && typeof raw.status === 'object' ? raw.status : {},
-          stars: new Set(Array.isArray(raw.stars) ? raw.stars : []),
-          direction: raw.direction === 'normal' ? 'normal' : 'reverse',
-          shuffled: Boolean(raw.shuffled),
-          cardIdx: Number.isInteger(raw.cardIdx) ? raw.cardIdx : 0,
-          listQuery: typeof raw.listQuery === 'string' ? raw.listQuery : '',
-          listSection: typeof raw.listSection === 'string' ? raw.listSection : 'all'
-        };
-      } catch {
-        return { status: {}, stars: new Set(), direction: 'reverse', shuffled: false, cardIdx: 0, listQuery: '', listSection: 'all' };
-      }
+    const raw = store.state;
+    const wb = {
+      status: raw.status, stars: new Set(raw.stars),
+      direction: raw.direction === 'normal' ? 'normal' : 'reverse', shuffled: Boolean(raw.shuffled),
+      cardIdx: Number.isInteger(raw.cardIdx) ? raw.cardIdx : 0,
+      listQuery: typeof raw.listQuery === 'string' ? raw.listQuery : '',
+      listSection: typeof raw.listSection === 'string' ? raw.listSection : 'all'
     };
 
-    const wb = loadState();
     let activeSection = 'all';
     let reviewFilter = 'all';
     let deck = [...records];
@@ -1074,19 +1256,10 @@ function renderJpy5PilotStudy(host, {
     let listQuery = wb.listQuery;
     let listSection = wb.listSection;
 
-    const saveState = () => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({
-          status: wb.status,
-          stars: [...wb.stars],
-          direction: wb.direction,
-          shuffled: wb.shuffled,
-          cardIdx: currentIdx,
-          listQuery,
-          listSection
-        }));
-      } catch {}
-    };
+    const saveState = () => store.save({
+      status: wb.status, stars: [...wb.stars], direction: wb.direction, shuffled: wb.shuffled,
+      cardIdx: currentIdx, listQuery, listSection
+    });
 
     const SECTION_DEFS = [
       { id: 'all', label: '全部', match: () => true },
@@ -1109,6 +1282,7 @@ function renderJpy5PilotStudy(host, {
             <button type="button" class="jpy5-card-speak" data-card-speak aria-label="朗讀這個生字" title="朗讀發音">${SPEAKER_SVG}</button>
           </div>
 
+          <div data-vocabulary-contrast hidden></div>
           <div class="jpy5-card-actions" role="group" aria-label="記憶卡操作">
             <button type="button" class="is-primary" data-act="prev" aria-label="上一張"><span aria-hidden="true">←</span><small>上一張</small></button>
             <button type="button" class="is-danger" data-act="wrong" aria-label="答錯"><span aria-hidden="true">✕</span><small>答錯</small></button>
@@ -1188,6 +1362,9 @@ function renderJpy5PilotStudy(host, {
     const kickerEl = slot.querySelector('[data-card-kicker]');
     const frontEl = slot.querySelector('[data-card-front]');
     const backEl = slot.querySelector('[data-card-back]');
+    const contrastEl = slot.querySelector('[data-vocabulary-contrast]');
+    const returningContrast = returningVocabularyContrast(root, key);
+    listen(contrastEl, 'click', event => rememberVocabularyContrastReturn(event, key));
     const hintEl = slot.querySelector('[data-flip-hint]');
     const statsEl = slot.querySelector('[data-vocab-stats]');
     const starBtn = slot.querySelector('[data-act="star"]');
@@ -1201,6 +1378,8 @@ function renderJpy5PilotStudy(host, {
     const summaryEl = slot.querySelector('[data-vocab-summary]');
     const jumpInput = slot.querySelector('[data-vocab-jump]');
     const jumpTotalEl = slot.querySelector('[data-vocab-jump-total]');
+    const showSource = mountVocabularySource(slot.querySelector('.jpy5-under-actions'));
+    let paintReview = () => {};
 
     function syncTabLayout() {
       const isSplit = splitMedia.matches;
@@ -1223,7 +1402,7 @@ function renderJpy5PilotStudy(host, {
     });
     listen(splitMedia, 'change', syncTabLayout);
 
-    function renderSummary() {
+    function renderSummary({ keepJump = false } = {}) {
       const rightCount = records.filter(r => wb.status[r.id] === 'right').length;
       const wrongCount = records.filter(r => wb.status[r.id] === 'wrong').length;
       const answeredCount = rightCount + wrongCount;
@@ -1236,12 +1415,16 @@ function renderJpy5PilotStudy(host, {
         <span><strong>${wrongCount}</strong> 答錯</span>
         <span><strong>${starCount}</strong> 收藏</span>`;
       jumpInput.max = String(Math.max(1, deck.length));
-      jumpInput.value = deck.length ? String(currentIdx + 1) : '';
+      if (!keepJump) jumpInput.value = deck.length ? String(currentIdx + 1) : '';
       jumpTotalEl.textContent = `/ ${deck.length}`;
+      paintReview();
     }
 
     function renderCard() {
       const item = deck[currentIdx];
+      showSource(item, flipped);
+      contrastEl.innerHTML = flipped ? vocabularyContrastHtml(item) : '';
+      contrastEl.hidden = !contrastEl.hasChildNodes();
       if (!item) {
         kickerEl.textContent = '沒有符合條件的卡片';
         frontEl.innerHTML = '<p style="color:var(--book-muted)">請在「設定」切換回「全部」或其他分類。</p>';
@@ -1257,9 +1440,7 @@ function renderJpy5PilotStudy(host, {
       cardBtn.disabled = false;
       cardSpeakBtn.hidden = false;
       hintEl.hidden = false;
-      const st = wb.status[item.id];
-      const stLabel = st === 'right' ? ' · ✓ 已答對' : st === 'wrong' ? ' · ✕ 待重溫' : '';
-      kickerEl.textContent = `${currentIdx + 1} / ${deck.length}${item.section ? ` · ${item.section}` : ''}${item.category ? ` · ${item.category}` : ''}${stLabel}`;
+      renderVocabularyMarks(wb, item, currentIdx, deck.length, kickerEl, starBtn, starIcon);
 
       const showKanjiFirst = wb.direction === 'reverse' && item.kanji;
       const frontMain = showKanjiFirst ? item.kanji : (item.kana || item.kanji);
@@ -1268,14 +1449,11 @@ function renderJpy5PilotStudy(host, {
       frontEl.innerHTML = `<div class="jpy5-card-front-main" lang="ja">${html(frontMain)}</div>`;
       backEl.innerHTML = `${backPrimary ? `<div class="jpy5-card-back-kana" lang="ja">${html(backPrimary)}</div>` : ''}
         <div class="jpy5-card-back-zh">${html(item.meaningZh || '')}</div>
-        ${studyDetailsHtml(item)}`;
+        ${studyDetailsHtml(item, { showSource: false })}`;
       backEl.hidden = !flipped;
       cardBtn.setAttribute('aria-expanded', String(flipped));
       hintEl.textContent = flipped ? '點擊或按 Space 回到正面' : '點擊或按 Space 翻面';
 
-      const starred = wb.stars.has(item.id);
-      starBtn.setAttribute('aria-pressed', String(starred));
-      starIcon.textContent = starred ? '★' : '☆';
       renderSummary();
     }
 
@@ -1304,7 +1482,7 @@ function renderJpy5PilotStudy(host, {
       const filtered = records.filter(item => {
         if (!sec.match(item)) return false;
         if (!q) return true;
-        return [item.kanji, item.kana, item.meaningZh, item.category]
+        return [item.kanji, item.kana, item.meaningZh, sourceCategory(item)]
           .some(v => typeof v === 'string' && v.toLowerCase().includes(q));
       });
       listCountEl.textContent = `顯示 ${filtered.length} / ${records.length}`;
@@ -1324,14 +1502,15 @@ function renderJpy5PilotStudy(host, {
               ${item.kanji && item.kana && item.kanji !== item.kana ? `<span class="jpy5-vocab-kana" lang="ja">${html(item.kana)}</span>` : ''}
               <span class="jpy5-vocab-zh">${html(item.meaningZh || '')}</span>
               <span class="jpy5-vocab-meta">
-                ${item.category ? `<span>${html(item.category)}</span>` : ''}
+                ${sourceCategory(item) ? `<span>${html(sourceCategory(item))}</span>` : ''}
                 ${item.section ? `<span>${html(item.section)}</span>` : ''}
-                ${starred ? '<span>★ 收藏</span>' : ''}
-                ${st === 'right' ? '<span>✓ 已答對</span>' : st === 'wrong' ? '<span>✕ 待重溫</span>' : ''}
+                <span data-workbook-row-star${starred ? '' : ' hidden'}>★ 收藏</span>
+                <span data-workbook-row-grade${st ? '' : ' hidden'}>${st === 'right' ? '✓ 已答對' : '✕ 待重溫'}</span>
               </span>
             </span>
           </button>
           <button type="button" class="jpy5-row-speak" data-speak-word="${html(item.id)}" aria-label="朗讀 ${html(item.kanji || item.kana)}" title="朗讀發音">${SPEAKER_SVG}</button>
+          ${studyVocabularyExampleHtml(item, {collapsible:true})}
         </div>`;
       }).join('');
     }
@@ -1345,8 +1524,8 @@ function renderJpy5PilotStudy(host, {
       if (!listPanel.hidden) renderWordList();
     }
 
-    listen(cardBtn, 'click', () => {
-      if (!deck.length) return;
+    listen(cardBtn, 'click', event => {
+      if (!deck.length || event.target.closest('.library-details, .study-source-original')) return;
       flipped = !flipped;
       renderCard();
     });
@@ -1379,7 +1558,7 @@ function renderJpy5PilotStudy(host, {
     });
 
     listen(root.ownerDocument, 'keydown', event => {
-      if (settingsDialog.open) return;
+      if (settingsDialog.open || event.target.closest?.('.vocab-card-contrast, .lesson-workbook-review, .lesson-workbook-legacy, .library-details, .study-vocabulary-source')) return;
       const tag = event.target?.tagName;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
       if (event.code === 'Space') {
@@ -1481,16 +1660,37 @@ function renderJpy5PilotStudy(host, {
       rebuildDeck();
     });
 
-    if (itemId) rebuildDeck(itemId);
+    if (returningContrast || itemId) rebuildDeck(returningContrast || itemId);
     else rebuildDeck(records[currentIdx]?.id);
+    if (returningContrast && deck[currentIdx]?.id === returningContrast) {
+      flipped = true;
+      renderCard();
+      vocabularyContrastFocus = contrastEl.querySelector('a');
+    }
     syncTabLayout();
+    paintReview = mountWorkbookReview(shortcutsEl, queueLessonCards, store, records, wb, lifecycle.signal);
+    refreshWorkbook = () => {
+      const progress = store.refresh();
+      if (!progress) return;
+      wb.status = progress.status;
+      wb.stars = new Set(progress.stars);
+      const item = deck[currentIdx];
+      if (item) renderVocabularyMarks(wb, item, currentIdx, deck.length, kickerEl, starBtn, starIcon);
+      renderSummary({ keepJump: true });
+      refreshVocabularyListMarks(listEl, wb, true);
+    };
+    showLegacyWorkbook(slot.querySelector('[data-vocab-card-col]'), store, records, progress => {
+      wb.status = { ...progress.status };
+      wb.stars = new Set(progress.stars);
+      rebuildDeck(deck[currentIdx]?.id);
+    });
   }
 
   // =========================================================================
   // 2. GRAMMAR (文法筆記 with JPY5 Directory | 記憶卡 integrated flashcards)
   // =========================================================================
   if (type === 'grammar') {
-    const GRAMMAR_WB_KEY = `jp-study-grammar-wb-v1:${key}`;
+    const store = lessonWorkbook(root, workbookOptions, key, type);
     sourceTextEl.textContent = `大家的日本語 ${course}，第 ${lessonNumber} 課學校文法講義（g_2_${String(lessonNumber).padStart(2, '0')}.pdf，共 ${records.length} 項句型）。`;
     shortcutsEl.innerHTML = `<a href="${lessonUrl(key, 'exercises')}">開始本課文法測驗 →</a>
       <button type="button" data-open-global-grammar>開啟跨課文法閃卡 →</button>`;
@@ -1565,35 +1765,39 @@ function renderJpy5PilotStudy(host, {
     const notesMain = slot.querySelector('[data-grammar-notes-main]');
     const listEl = slot.querySelector('[data-grammar-cards-list]');
     const hideBtn = slot.querySelector('[data-toggle-ex-zh]');
+    const grammarTools = hideBtn.closest('.jpy5-grammar-tools');
 
     function renderNotes() {
       const cardsHtml = records.map((item, idx) => {
         const examples = Array.isArray(item.examples) ? item.examples : [];
         const parsed = parseVerifiedGrammarDetails(item);
+        const supplement = studySupplement(item);
         return `<article class="jpy5-note-card" id="source-${html(item.id)}" tabindex="-1">
           <div class="jpy5-note-topline">
             <span class="jpy5-note-num">${String(idx + 1).padStart(2, '0')}</span>
             <span>${html(item.section || '文法・練習')}</span>
           </div>
-          <h2 class="jpy5-note-pattern" lang="ja">${html(item.pattern || item.title || '')}</h2>
+          <h2 class="jpy5-note-pattern" lang="ja">${html(sourcePattern(item) || item.title)}</h2>
+          ${studyPatternClarificationHtml(item)}
           <p class="jpy5-note-meaning">${html(parsed.meaning)}</p>
           ${parsed.formation ? `<div class="jpy5-note-formation"><strong>接續</strong>${html(parsed.formation)}</div>` : ''}
           ${item.explanationZh ? `<p style="margin:0 0 12px;line-height:1.75">${html(item.explanationZh)}</p>` : ''}
           ${examples.length ? `<div class="jpy5-note-examples">
             ${examples.map(ex => `<div class="jpy5-note-example">
-              <p class="jpy5-note-ex-ja" lang="ja">${html(ex.ja || '')}</p>
-              ${ex.zh ? `<p class="jpy5-note-ex-zh"${hideExampleZh ? ' hidden' : ''}>${html(ex.zh)}</p>` : ''}
+              ${studyExampleHtml(item, ex, {jaClass:'jpy5-note-ex-ja', zhClass:'jpy5-note-ex-zh', hideZh:hideExampleZh})}
             </div>`).join('')}
           </div>` : ''}
           ${item.table ? `<div class="jpy5-note-extra"><strong>接續表</strong>${renderStudyValue(item.table)}</div>` : ''}
-          ${item.supplementary ? `<div class="jpy5-note-extra"><strong>AI 補充說明</strong>${renderStudyValue(Object.fromEntries(Object.entries(item.supplementary).filter(([key]) => key !== 'contentSource')))}</div>` : ''}
+          ${supplement ? `<div class="jpy5-note-extra"><strong>AI 補充說明</strong>${renderStudyValue(supplement)}</div>` : ''}
           ${parsed.notes.length ? `<div class="jpy5-note-extra">
-            <ul>${parsed.notes.map(n => `<li>${html(n)}</li>`).join('')}</ul>
+            <ul>${parsed.notes.map(n => `<li>${courseGrammarNoteHtml(item, n)}</li>`).join('')}</ul>
           </div>` : ''}
+          ${studyEditorialNotesHtml(item)}
           ${parsed.comparisons.length ? `<div class="jpy5-note-extra">
             <strong>相關句型對照</strong>
-            <ul style="margin-top:4px">${parsed.comparisons.map(c => `<li>${html(c.text)}${c.href ? ` <a href="${c.href}">${html(c.linkLabel)} →</a>` : c.anchorId ? ` <a href="#${html(c.anchorId)}" data-jump-note="${html(c.anchorId)}">查看對照 →</a>` : ''}</li>`).join('')}</ul>
+            <ul style="margin-top:4px">${parsed.comparisons.map(c => `<li>${html(c.text)} <a href="#${html(c.anchorId)}" data-jump-note="${html(c.anchorId)}">查看對照 →</a></li>`).join('')}</ul>
           </div>` : ''}
+          ${courseGrammarLinksHtml(item)}
         </article>`;
       }).join('');
 
@@ -1605,7 +1809,9 @@ function renderJpy5PilotStudy(host, {
       </article>`).join('') : '';
 
       listEl.innerHTML = cardsHtml + refsHtml;
-      updatePracticeGrammar(listEl, key, '.jpy5-note-pattern, .jpy5-note-ex-ja', { signal: lifecycle.signal });
+      updatePracticeGrammar(listEl, key, '.jpy5-note-pattern, .jpy5-note-ex-ja', {
+        toggleHost: grammarTools, signal: lifecycle.signal
+      });
     }
 
     renderNotes();
@@ -1615,11 +1821,12 @@ function renderJpy5PilotStudy(host, {
       title: '句型目錄',
       ariaLabel: '本課句型目錄',
       idPrefix: 'l05-grammar-toc',
+      stickyTools: grammarTools,
       signal: lifecycle.signal,
       items: records.map((item, idx) => ({
         targetId: `source-${item.id}`,
         badge: CIRCLED_NUMBERS[idx] || String(idx + 1),
-        label: item.pattern || item.title || '',
+        label: sourcePattern(item) || item.title || '',
         lang: 'ja'
       }))
     });
@@ -1636,42 +1843,24 @@ function renderJpy5PilotStudy(host, {
       const jump = event.target.closest('[data-jump-note]');
       if (!jump) return;
       event.preventDefault();
-      const target = root.querySelector(`#${CSS.escape(jump.dataset.jumpNote)}`);
-      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      dirCtrl?.focusItem(jump.dataset.jumpNote);
     });
 
     // Grammar Flashcards (記憶卡)
-    const loadGState = () => {
-      try {
-        const raw = JSON.parse(localStorage.getItem(GRAMMAR_WB_KEY) || '{}');
-        return {
-          status: raw.status && typeof raw.status === 'object' ? raw.status : {},
-          stars: new Set(Array.isArray(raw.stars) ? raw.stars : []),
-          dir: raw.dir === 'zh-ja' ? 'zh-ja' : 'ja-zh',
-          shuffled: Boolean(raw.shuffled),
-          idx: Number.isInteger(raw.idx) ? raw.idx : 0
-        };
-      } catch {
-        return { status: {}, stars: new Set(), dir: 'ja-zh', shuffled: false, idx: 0 };
-      }
+    const raw = store.state;
+    const gwb = {
+      status: raw.status, stars: new Set(raw.stars),
+      dir: raw.dir === 'zh-ja' ? 'zh-ja' : 'ja-zh', shuffled: Boolean(raw.shuffled),
+      idx: Number.isInteger(raw.idx) ? raw.idx : 0
     };
-    const gwb = loadGState();
     let gFilter = 'all';
     let gDeck = [...records];
     let gIdx = Math.min(Math.max(0, gwb.idx), Math.max(0, records.length - 1));
     let gFlipped = false;
 
-    const saveGState = () => {
-      try {
-        localStorage.setItem(GRAMMAR_WB_KEY, JSON.stringify({
-          status: gwb.status,
-          stars: [...gwb.stars],
-          dir: gwb.dir,
-          shuffled: gwb.shuffled,
-          idx: gIdx
-        }));
-      } catch {}
-    };
+    const saveGState = () => store.save({
+      status: gwb.status, stars: [...gwb.stars], dir: gwb.dir, shuffled: gwb.shuffled, idx: gIdx
+    });
 
     const gCardBtn = slot.querySelector('[data-gcard]');
     const gKicker = slot.querySelector('[data-gcard-kicker]');
@@ -1682,15 +1871,23 @@ function renderJpy5PilotStudy(host, {
     const gStarBtn = slot.querySelector('[data-gact="star"]');
     const gStarIcon = slot.querySelector('[data-gstar-icon]');
     const gSettings = slot.querySelector('#l05-grammar-settings');
+    const paintReview = mountWorkbookReview(shortcutsEl, queueLessonCards, store, records, gwb, lifecycle.signal);
 
-    function renderGCard() {
-      clearPracticeGrammar(cardsPane);
+    function renderGMarks() {
       const rightCount = records.filter(r => gwb.status[r.id] === 'right').length;
       const wrongCount = records.filter(r => gwb.status[r.id] === 'wrong').length;
       const doneCount = rightCount + wrongCount;
       const acc = doneCount > 0 ? Math.round((rightCount / doneCount) * 100) : 0;
       gStats.textContent = `已完成 ${doneCount} / ${records.length} ｜ 正確率 ${acc}%`;
-
+      paintReview();
+      const item = gDeck[gIdx];
+      if (!item) return;
+      gKicker.textContent = `${gIdx + 1} / ${gDeck.length} · ${item.section || '文法・練習'}${lessonGradeLabel(gwb.status[item.id])}`;
+      renderWorkbookMark(gwb, item, gStarBtn, gStarIcon);
+    }
+    function renderGCard() {
+      clearPracticeGrammar(cardsPane);
+      renderGMarks();
       const item = gDeck[gIdx];
       if (!item) {
         gKicker.textContent = '沒有符合條件的句型卡';
@@ -1706,27 +1903,23 @@ function renderJpy5PilotStudy(host, {
       gHint.hidden = false;
       const parsed = parseVerifiedGrammarDetails(item);
       const ex = cardExample(item);
-      const st = gwb.status[item.id];
-      const stLabel = st === 'right' ? ' · ✓ 已答對' : st === 'wrong' ? ' · ✕ 待重溫' : '';
-      gKicker.textContent = `${gIdx + 1} / ${gDeck.length} · ${item.section || '文法・練習'}${stLabel}`;
 
       if (gwb.dir === 'ja-zh') {
-        gFront.innerHTML = `<div class="jpy5-card-front-main is-grammar" lang="ja">${html(item.pattern || '')}</div>`;
+        gFront.innerHTML = `<div class="jpy5-card-front-main is-grammar" lang="ja">${html(sourcePattern(item))}</div>`;
         gBack.innerHTML = `<div class="jpy5-card-back-zh">${html(parsed.meaning)}</div>
+          ${studyPatternClarificationHtml(item, {showOriginal:false})}
           ${parsed.formation ? `<div class="jpy5-note-formation" style="width:100%;text-align:left"><strong>接續</strong>${html(parsed.formation)}</div>` : ''}
-          ${ex ? `<div class="jpy5-note-extra" style="width:100%;text-align:left"><p lang="ja" style="margin:0;font-family:var(--book-ja)">${html(ex.ja)}</p>${ex.zh ? `<p style="margin:4px 0 0;color:var(--book-muted)">${html(ex.zh)}</p>` : ''}</div>` : ''}`;
+          ${ex ? `<div class="jpy5-note-extra" style="width:100%;text-align:left">${studyExampleHtml(item, ex, {showOriginal:false})}</div>` : ''}`;
       } else {
         gFront.innerHTML = `<div class="jpy5-card-back-zh">${html(parsed.meaning)}</div>`;
-        gBack.innerHTML = `<div class="jpy5-card-back-kana" lang="ja">${html(item.pattern || '')}</div>
+        gBack.innerHTML = `<div class="jpy5-card-back-kana" lang="ja">${html(sourcePattern(item))}</div>
+          ${studyPatternClarificationHtml(item, {showOriginal:false})}
           ${parsed.formation ? `<div class="jpy5-note-formation" style="width:100%;text-align:left"><strong>接續</strong>${html(parsed.formation)}</div>` : ''}
-          ${ex ? `<div class="jpy5-note-extra" style="width:100%;text-align:left"><p lang="ja" style="margin:0;font-family:var(--book-ja)">${html(ex.ja)}</p></div>` : ''}`;
+          ${ex ? `<div class="jpy5-note-extra" style="width:100%;text-align:left">${studyExampleHtml(item, ex, {showZh:false,showOriginal:false})}</div>` : ''}`;
       }
       gBack.hidden = !gFlipped;
       gCardBtn.setAttribute('aria-expanded', String(gFlipped));
       gHint.textContent = gFlipped ? '點擊或按 Space 回到正面' : '點擊或按 Space 翻面';
-      const starred = gwb.stars.has(item.id);
-      gStarBtn.setAttribute('aria-pressed', String(starred));
-      gStarIcon.textContent = starred ? '★' : '☆';
       if (gFlipped) updatePracticeGrammar(cardsPane, key, '[data-gcard-front] [lang="ja"], [data-gcard-back] [lang="ja"]', {
         toggleHost: cardsPane.querySelector('.jpy5-flashcard-wrap'), kind: 'flashcard', sourceId: item.id, signal: lifecycle.signal
       });
@@ -1823,7 +2016,7 @@ function renderJpy5PilotStudy(host, {
 
     listen(root.ownerDocument, 'keydown', event => {
       if (activeTab !== 'cards' || gSettings.open || event.defaultPrevented ||
-          event.target.closest?.('.practice-grammar-tools, [data-grammar-hit], [role="dialog"], dialog')) return;
+          event.target.closest?.('.practice-grammar-tools, [data-grammar-hit], [role="dialog"], dialog, .lesson-workbook-review, .lesson-workbook-legacy')) return;
       const tag = event.target?.tagName;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
       if (event.code === 'Space') {
@@ -1848,6 +2041,18 @@ function renderJpy5PilotStudy(host, {
     });
 
     rebuildGDeck();
+    refreshWorkbook = () => {
+      const progress = store.refresh();
+      if (!progress) return;
+      gwb.status = progress.status;
+      gwb.stars = new Set(progress.stars);
+      renderGMarks();
+    };
+    showLegacyWorkbook(cardsPane, store, records, progress => {
+      gwb.status = { ...progress.status };
+      gwb.stars = new Set(progress.stars);
+      rebuildGDeck();
+    });
   }
 
   // =========================================================================
@@ -1921,11 +2126,8 @@ function renderJpy5PilotStudy(host, {
 
     slot.innerHTML = `<main class="jpy5-workbook">
       <section data-ex-pane="practice" aria-label="本課練習">
-        <div class="jpy5-exercise-pills" role="group" aria-label="題數選擇">
-          <button type="button" class="jpy5-pill-toggle" data-quick-count="5" aria-pressed="true">快速 5 題</button>
-          <button type="button" class="jpy5-pill-toggle" data-quick-count="10" aria-pressed="false">進階 10 題</button>
-        </div>
-        <div data-quick-stage></div>
+        ${lessonExerciseChoices({ available: lesson.modules.exercises?.available, originalCount: lessonQuestions.length, quickCount: allAvailableQs.length })}
+        <div data-quick-stage hidden></div>
       </section>
 
       <section data-ex-pane="quiz" aria-label="文法測驗" hidden>
@@ -1939,9 +2141,11 @@ function renderJpy5PilotStudy(host, {
 
     let activeExTab = 'practice';
     const panes = [...slot.querySelectorAll('[data-ex-pane]')];
+    const choices = slot.querySelector('[data-lesson-exercise-choices]');
     const quickStage = slot.querySelector('[data-quick-stage]');
     const fullQuizStage = slot.querySelector('[data-full-quiz-stage]');
     const historyStage = slot.querySelector('[data-history-stage]');
+    bindLessonExerciseLaunches(choices, startLessonExercises, lifecycle.signal);
 
     function switchExTab(next) {
       activeExTab = ['practice', 'quiz', 'history'].includes(next) ? next : 'practice';
@@ -1958,7 +2162,8 @@ function renderJpy5PilotStudy(host, {
     });
 
     // Shared question card renderer
-    function buildQuestionRunner(container, { label, questions, examMode = false, onRestart, onRetryWrong, onBackToSetup }) {
+    function buildQuestionRunner(container, { label, questions, examMode = false, onRestart, onRetryWrong, onBackToSetup, setupLabel = '調整測驗設定' }) {
+      questions = practiceQuestions(questions, lessonQuestions);
       let idx = 0;
       let chosenId = null;
       const results = [];
@@ -1986,18 +2191,18 @@ function renderJpy5PilotStudy(host, {
             <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px">
               ${wrongQs.length ? `<button type="button" class="jpy5-primary-btn" data-run-wrong>重做錯題（${wrongQs.length} 題）</button>` : ''}
               <button type="button" class="${wrongQs.length ? 'jpy5-secondary-btn' : 'jpy5-primary-btn'}" data-run-again>再做一組</button>
-              ${onBackToSetup ? '<button type="button" class="jpy5-secondary-btn" data-back-setup>調整測驗設定</button>' : ''}
+              ${onBackToSetup ? `<button type="button" class="jpy5-secondary-btn" data-back-setup>${html(setupLabel)}</button>` : ''}
             </div>
             <div class="jpy5-history-list">
               ${results.map((r, i) => {
-                const ansText = r.q.options.find(o => o.id === r.q.answerId)?.text || '';
-                const userText = r.q.options.find(o => o.id === r.answerId)?.text || '';
+                const ansText = questionOptionText(r.q, r.q.options.find(o => o.id === r.q.answerId));
+                const userText = questionOptionText(r.q, r.q.options.find(o => o.id === r.answerId));
                 return `<div class="jpy5-feedback-box${r.correct ? '' : ' is-wrong'}" style="margin:0" data-grammar-source-id="${html(r.q.sourceId)}">
-                  <strong>${r.correct ? '答對' : '答錯'} · 第 ${i + 1} 題：</strong><span lang="ja" data-grammar-context="question" style="font-family:var(--book-ja)">${html(r.q.prompt)}</span>
+                  <strong>${r.correct ? '答對' : '答錯'} · 第 ${i + 1} 題：</strong><span lang="ja" data-grammar-context="question" style="font-family:var(--book-ja)">${html(questionPromptText(r.q))}</span>
                   ${!r.correct ? `<div style="margin-top:4px;color:var(--book-accent)">你的答案：<span data-grammar-context="answer">${html(userText)}</span></div>` : ''}
                   <div style="margin-top:2px;color:var(--book-muted)">正確答案：<span data-grammar-context="answer">${html(ansText)}</span></div>
-                  ${r.q.explanationZh ? `<p data-grammar-context="feedback">${html(r.q.explanationZh)}</p>` : ''}
-                  ${r.q.example?.ja ? `<blockquote><p lang="ja" data-grammar-context="example" data-grammar-source-id="${html(r.q.exampleSourceId)}">${html(r.q.example.ja)}</p><p>${html(r.q.example.zh || '')}</p></blockquote>` : ''}
+                  ${exerciseExplanation(r.q)}
+                  ${r.q.example?.ja ? `<blockquote>${studyQuestionExampleHtml(r.q)}</blockquote>` : ''}
                 </div>`;
               }).join('')}
             </div>
@@ -2020,11 +2225,11 @@ function renderJpy5PilotStudy(host, {
             <span>第 ${idx + 1} / ${questions.length} 題 · ${html(label)}</span>
             <div style="display:flex;align-items:center;gap:10px">
               ${!examMode ? `<span>答對 ${results.filter(r => r.correct).length} 題</span>` : ''}
-              ${onBackToSetup ? '<button type="button" class="jpy5-secondary-btn" data-back-setup style="min-height:36px;padding:4px 10px;font-size:.8rem">設定</button>' : ''}
+              ${onBackToSetup ? `<button type="button" class="jpy5-secondary-btn" data-back-setup style="min-height:44px;padding:4px 10px;font-size:.8rem">${html(setupLabel)}</button>` : ''}
             </div>
           </div>
           <div class="jpy5-progress-bar"><span style="width:${pct}%"></span></div>
-          <h2 class="jpy5-question-prompt" lang="ja" data-grammar-context="question">${html(q.prompt)}</h2>
+          <h2 class="jpy5-question-prompt" tabindex="-1" lang="ja" data-grammar-context="question">${html(questionPromptText(q))}</h2>
           <div class="jpy5-choice-grid${q.options.length === 2 ? ' is-binary' : ''}">
             ${q.options.map((opt, oIdx) => {
               let cls = 'jpy5-choice-btn';
@@ -2034,14 +2239,14 @@ function renderJpy5PilotStudy(host, {
               }
               return `<${answered ? 'div' : 'button'} ${answered ? '' : `type="button" data-opt-id="${html(opt.id)}"`} class="${cls}">
                 ${q.options.length === 2 ? '' : `<span class="jpy5-choice-letter">${String.fromCharCode(65 + oIdx)}</span>`}
-                <span data-grammar-context="answer">${html(opt.text)}</span>
+                <span data-grammar-context="answer">${html(questionOptionText(q, opt))}</span>
               </${answered ? 'div' : 'button'}>`;
             }).join('')}
           </div>
           ${answered ? `<div class="jpy5-feedback-box${isCorrect ? '' : ' is-wrong'}">
-            <strong>${isCorrect ? '答對了' : `正確答案：<span data-grammar-context="answer">${html(q.options.find(o => o.id === q.answerId)?.text || '')}</span>`}</strong>
-            ${q.explanationZh ? `<p data-grammar-context="feedback" style="margin:6px 0 0">${html(q.explanationZh)}</p>` : ''}
-            ${q.example?.ja ? `<blockquote><p lang="ja" data-grammar-context="example" data-grammar-source-id="${html(q.exampleSourceId)}" style="margin:0">${html(q.example.ja)}</p>${q.example.zh ? `<p style="margin:2px 0 0">${html(q.example.zh)}</p>` : ''}</blockquote>` : ''}
+            <strong>${isCorrect ? '答對了' : `正確答案：<span data-grammar-context="answer">${html(questionOptionText(q, q.options.find(o => o.id === q.answerId)))}</span>`}</strong>
+            ${exerciseExplanation(q)}
+            ${q.example?.ja ? `<blockquote>${studyQuestionExampleHtml(q)}</blockquote>` : ''}
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:12px">
               <a href="${sourceHref}" style="color:var(--book-primary);font-weight:650;font-size:.86rem">回看本課${MODULES[q.module] || '文法'}來源 →</a>
               <button type="button" class="jpy5-primary-btn" data-next-q>${idx + 1 === questions.length ? '查看練習結果' : '下一題'}</button>
@@ -2073,27 +2278,38 @@ function renderJpy5PilotStudy(host, {
     }
 
     // Sub-tab A: 本課練習 (快速 5 題 | 進階 10 題)
-    let quickCount = 5;
+    let quickCount = Math.min(5, allAvailableQs.length);
+    function showQuickSetup() {
+      clearPracticeGrammar(quickStage);
+      quickStage.hidden = true;
+      quickStage.replaceChildren();
+      choices.hidden = false;
+      choices.querySelector('[data-quick-count][aria-pressed="true"]')?.focus();
+    }
     function startQuickPractice(customQs = null) {
       const list = customQs || shuffle(allAvailableQs).slice(0, Math.min(quickCount, allAvailableQs.length));
-      const label = customQs ? `錯題重溫（${list.length} 題）` : (quickCount === 10 ? '本課進階 10 題' : '本課快速 5 題');
+      const label = customQs ? `錯題重溫（${list.length} 題）` : `本課選擇題（${list.length} 題）`;
+      choices.hidden = true;
+      quickStage.hidden = false;
       buildQuestionRunner(quickStage, {
         label,
         questions: list,
         examMode: false,
         onRestart: () => startQuickPractice(),
-        onRetryWrong: wrongList => startQuickPractice(wrongList)
+        onRetryWrong: wrongList => startQuickPractice(wrongList),
+        onBackToSetup: showQuickSetup,
+        setupLabel: '調整題數'
       });
+      quickStage.querySelector('.jpy5-question-prompt')?.focus();
     }
 
     slot.querySelectorAll('[data-quick-count]').forEach(btn => {
       listen(btn, 'click', () => {
         quickCount = Number(btn.dataset.quickCount) || 5;
         slot.querySelectorAll('[data-quick-count]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
-        startQuickPractice();
       });
     });
-    startQuickPractice();
+    listen(slot.querySelector('[data-begin-lesson-quiz]'), 'click', () => startQuickPractice());
 
     // Sub-tab B: 文法測驗 (all 41 grammar questions)
     let quizExamMode = false;
@@ -2127,7 +2343,7 @@ function renderJpy5PilotStudy(host, {
             ${grammarRecords.map((g, idx) => {
               const cnt = grammarQs.filter(q => q.sourceId === g.id).length;
               if (!cnt) return '';
-              return `<button type="button" class="jpy5-setup-chip" data-qsetup-scope="${html(g.id)}" aria-pressed="${quizScope === g.id}" lang="ja">${CIRCLED_NUMBERS[idx] || idx + 1} ${html(g.pattern)}（${cnt}）</button>`;
+              return `<button type="button" class="jpy5-setup-chip" data-qsetup-scope="${html(g.id)}" aria-pressed="${quizScope === g.id}" lang="ja">${CIRCLED_NUMBERS[idx] || idx + 1} ${html(sourcePattern(g))}（${cnt}）</button>`;
             }).join('')}
           </div>
         </div>
@@ -2184,7 +2400,8 @@ function renderJpy5PilotStudy(host, {
       clearPracticeGrammar(historyStage);
       function matchHistoryQuestion(item) {
         const matches = allAvailableQs.filter(q => (!item.questionId || q.id === item.questionId) &&
-          q.prompt === item.prompt && q.options.find(o => o.id === q.answerId)?.text === item.correctText);
+          q.prompt === item.prompt && q.options.some(o => o.id === q.answerId
+            && (o.text === item.correctText || questionOptionText(q, o) === item.correctText)));
         return matches.length === 1 ? matches[0] : null;
       }
       const list = readHistory();
@@ -2218,11 +2435,12 @@ function renderJpy5PilotStudy(host, {
               <div style="display:grid;gap:6px;margin-top:8px;font-size:.86rem">
                 ${entry.items.map((it, i) => {
                   const q = matchHistoryQuestion(it);
+                  const chosen = q ? questionOptionText(q, {text:it.chosen}) : it.chosen;
+                  const correctText = q ? questionOptionText(q, {text:it.correctText}) : it.correctText;
                   return `<div ${q ? `data-grammar-source-id="${html(q.sourceId)}"` : ''}>
-                    <strong>${it.correct ? '✓' : '✕'} ${i + 1}.</strong> <span lang="ja" ${q ? 'data-grammar-context="question"' : ''} style="font-family:var(--book-ja)">${html(it.prompt)}</span>
-                    <div style="color:var(--book-muted)">${it.correct ? '答案：' : `你的答案：<span ${q ? 'data-grammar-context="answer"' : ''}>${html(it.chosen)}</span> ｜ 正確：`}<span ${q ? 'data-grammar-context="answer"' : ''}>${html(it.correctText)}</span></div>
-                    ${q?.example?.ja ? `<p data-grammar-context="example" data-grammar-source-id="${html(q.exampleSourceId)}" lang="ja">${html(q.example.ja)}</p><p>${html(q.example.zh || '')}</p>` : ''}
-                    ${q?.explanationZh ? `<p data-grammar-context="feedback">${html(q.explanationZh)}</p>` : ''}
+                    <strong>${it.correct ? '✓' : '✕'} ${i + 1}.</strong> <span lang="ja" ${q ? 'data-grammar-context="question"' : ''} style="font-family:var(--book-ja)">${html(q ? questionPromptText(q) : it.prompt)}</span>
+                    <div style="color:var(--book-muted)">${it.correct ? '答案：' : `你的答案：<span ${q ? 'data-grammar-context="answer"' : ''}>${html(chosen)}</span> ｜ 正確：`}<span ${q ? 'data-grammar-context="answer"' : ''}>${html(correctText)}</span></div>
+                    ${q ? studyQuestionExampleHtml(q) + studyQuestionExplanationHtml(q) : ''}
                   </div>`;
                 }).join('')}
               </div>
@@ -2239,16 +2457,20 @@ function renderJpy5PilotStudy(host, {
   }
 
   let focusTarget = root.querySelector('h1');
-  if (itemId) {
+  if (vocabularyContrastFocus) {
+    focusTarget = vocabularyContrastFocus;
+  } else if (itemId) {
     const specific = root.querySelector(`#source-${CSS.escape(itemId)}`);
     if (specific) {
       focusTarget = specific;
-      requestAnimationFrame(() => specific.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+      if (type !== 'grammar') requestAnimationFrame(() => specific.scrollIntoView({ behavior: 'smooth', block: 'center' }));
     }
   }
 
   return {
     focusTarget,
+    refreshWorkbook,
+    focusGrammarItem: id => dirCtrl?.focusItem(id),
     dispose() {
       dirCtrl?.dispose();
       lifecycle.abort();

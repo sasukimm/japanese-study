@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createLocalServer } from './serve-local.mjs';
 import { buildCatalog } from '../src/course-catalog.mjs';
 import { getIntermediateReadingLesson, publicIntermediateReaders } from '../src/intermediate-reading-lessons.mjs';
-import { buildQuestionBank } from '../src/remedial.mjs';
+import { buildRemedialBank } from '../src/remedial.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const sourceRoot = process.env.JP_STUDY_PRIVATE_TEST_ROOT;
@@ -15,7 +15,7 @@ const studyManifest = JSON.parse(await readFile(new URL('../data/manifest.json',
 const items = (await Promise.all(studyManifest.lessons.flatMap(lesson => ['vocabulary', 'grammar'].map(async type =>
   JSON.parse(await readFile(new URL(`../${lesson[type].slice(2)}`, import.meta.url))).map(item => ({ ...item, type }))
 )))).flat();
-const bank = buildQuestionBank(buildCatalog(studyManifest, items), items);
+const bank = buildRemedialBank(buildCatalog(studyManifest, items), items);
 const byId = new Map(bank.map(question => [question.id, question]));
 const progressKey = 'jp-study-flashcard-review-progress';
 const remedialKey = 'jp-study-remedial-v1';
@@ -163,6 +163,60 @@ const verifyLesson5Reader = async target => {
   await reader.locator('[data-jpy5-practice-mode="questions"]').click();
   await reader.locator('[data-intermediate-practice]').waitFor();
   await reader.locator('[data-reader-mode="original"]').click();
+};
+
+const verifyShortReader = async target => {
+  const initialViewport = target.viewportSize();
+  const reader = target.locator('#intermediate-reader-entry');
+  for (const [width, height] of [[320, 568], [568, 320], [667, 375], [390, 844], [768, 1024], [1280, 900]]) {
+    await target.setViewportSize({ width, height });
+    await target.evaluate(() => { document.activeElement.blur(); window.scrollTo(0, 0); });
+    const first = reader.locator('.reader-block > p:not(.reader-translation)').first();
+    const dock = reader.locator('.intermediate-audio-dock');
+    const retry = dock.locator('[data-audio-status] button');
+    const inline = height < 340;
+    if (inline) {
+      await retry.waitFor();
+      assert.equal(await dock.evaluate(el => getComputedStyle(el).position), 'static');
+    }
+    const text = await first.boundingBox();
+    const player = await dock.boundingBox();
+    const readable = Math.min(player.y, height) - text.y;
+    assert.ok(readable >= (inline || height === 375 ? 58 : 100),
+      `the player leaves space for the reading at ${width}×${height} (text ${text.y}, player ${player.y})`);
+    assert.equal(await target.evaluate(() => document.documentElement.scrollWidth), width);
+    const tabs = reader.locator('[data-intermediate-tabs] a');
+    assert.equal(await tabs.count(), 5);
+    assert.ok(await tabs.evaluateAll(links => links.every(link => link.getClientRects().length > 0)));
+    if (width !== 320 && !inline && height !== 375) continue;
+    const aids = reader.locator('[data-reader-mode-controls] button');
+    assert.equal(await aids.evaluateAll(buttons => new Set(buttons.map(button => button.offsetTop)).size), 1);
+    const practiceMenu = reader.locator('[data-reader-more] summary');
+    await practiceMenu.press('Enter');
+    await target.keyboard.press('Tab');
+    assert.equal(await reader.locator('[data-jpy5-practice-mode="questions"]').evaluate(button => button === document.activeElement), true);
+    await target.keyboard.press('Enter');
+    await reader.locator('[data-intermediate-practice]').waitFor();
+    await reader.locator('[data-reader-mode="original"]').press('Enter');
+    await first.waitFor();
+    const repeat = reader.locator('[data-dock-loop]');
+    await repeat.press('Enter');
+    assert.equal(await repeat.getAttribute('aria-pressed'), 'true');
+    await repeat.press('Enter');
+    assert.equal(await repeat.getAttribute('aria-pressed'), 'false');
+    if (inline) {
+      await target.keyboard.press('Tab');
+      assert.equal(await retry.evaluate(button => button === document.activeElement), true,
+        'tabbing from the inline player reaches the recording retry');
+    }
+    if (await retry.isVisible()) {
+      assert.equal(await retry.evaluate(button => {
+        const {x, y, width, height} = button.getBoundingClientRect();
+        return document.elementFromPoint(x + width / 2, y + height / 2) === button;
+      }), true, 'the compact player exposes the recording retry to touch');
+    }
+  }
+  await target.setViewportSize(initialViewport);
 };
 
 const sharedReader = (target, key) => target.locator(`#intermediate-reader-entry[data-lesson-key="${key}"][data-view="reading"]`);
@@ -352,6 +406,7 @@ try {
   const selected = (await readLocal(remedialKey)).session.ids;
   const first = byId.get(selected[0]);
   assert.ok(selected.every(id => byId.get(id).lessonKey === 'y1-beginner-1-l01'));
+  await quiz.locator('#reveal-remedial-options').click();
   await quiz.locator(`[data-answer="${first.options.find(option => option.id !== first.answerId).id}"]`).click();
   await quiz.locator('#question-feedback-title').waitFor();
   assert.ok((await quiz.locator('.feedback-example').innerText()).includes(first.example.zh));
@@ -366,15 +421,21 @@ try {
   assert.deepEqual((await readLocal(remedialKey)).session.ids, selected);
   await quiz.locator('#next-question').click();
   for (const id of selected.slice(1)) {
+    await quiz.locator('#reveal-remedial-options').click();
     await quiz.locator(`[data-answer="${byId.get(id).answerId}"]`).click();
     await quiz.locator('#next-question').click();
   }
   await page.getByRole('heading', { name: '完成五題' }).waitFor();
-  assert.match(await quiz.locator('.remedial-result').innerText(), /4 \/ 5/);
+  assert.match(await quiz.locator('.remedial-result').innerText(), /獨立答中 0 題 · 看選項後答中 4 題 · 選項答錯 1 題/);
   await quiz.locator('#start-wrong').click();
-  assert.equal((await readLocal(remedialKey)).session.ids[0], first.id);
-  await quiz.locator(`[data-answer="${first.answerId}"]`).click();
-  assert.equal((await readLocal(remedialKey)).wrong[first.id], undefined);
+  await quiz.locator('#remedial-recall').waitFor();
+  const retry = (await readLocal(remedialKey)).session;
+  assert.deepEqual(new Set(retry.ids), new Set(selected));
+  const retryId = retry.ids[0];
+  await quiz.locator('#remedial-recall').fill(retry.choices[retryId].find(option => option.id === byId.get(retryId).answerId).text);
+  await quiz.locator('#check-remedial-recall').click();
+  await quiz.locator('#question-feedback-title').waitFor();
+  assert.equal((await readLocal(remedialKey)).wrong[retryId], undefined);
   assert.deepEqual(await readLocal(progressKey), seeded);
 
   // Shared beginner directories and all 200 beginner actions are exercised in
@@ -438,6 +499,36 @@ try {
     }
   }
 
+  await page.setViewportSize({width:320,height:568});
+  for (const key of ['y1-beginner-1-l01', 'y2-beginner-1-l21', 'y3-intermediate-1-l01', 'y4-intermediate-1-l05']) {
+    await route(`/lesson/${key}/exercises`);
+    const choices = page.locator('[data-lesson-exercise-choices]');
+    await choices.waitFor();
+    assert.deepEqual(await choices.locator('h3').allInnerTexts(), ['先回想，再核對','選擇題']);
+    assert.equal(await page.locator('.jpy5-question-prompt:visible, .study-quiz-prompt:visible').count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  }
+  await filename('lesson-exercise-choices-320.png');
+  const quick = page.locator('[data-lesson-choice-quick]');
+  await quick.locator('summary').press('Enter');
+  await quick.locator('[data-quick-count="10"]').press('Enter');
+  assert.equal(await page.locator('.jpy5-question-prompt:visible').count(), 0, 'selecting a count alone does not start a quiz');
+  await quick.locator('[data-quick-count="5"]').click();
+  await quick.locator('[data-begin-lesson-quiz]').press('Enter');
+  await waitForFocus('.jpy5-question-prompt');
+  for (let n = 0; n < 5; n++) {
+    await page.locator('[data-quick-stage] [data-opt-id]').first().click();
+    await page.locator('[data-quick-stage] [data-next-q]').click();
+  }
+  await page.locator('[data-ex-tab="history"]').click();
+  await page.locator('[data-history-stage] .jpy5-history-card').first().waitFor();
+  assert.match(await page.locator('[data-history-stage] .jpy5-history-card').first().innerText(), /本課選擇題（5 題）/u);
+  await page.locator('[data-ex-tab="practice"]').click();
+  await page.locator('[data-quick-stage] [data-back-setup]').click();
+  await waitForFocus('[data-quick-count="5"]');
+  await page.locator('[data-ex-tab="quiz"]').click();
+  await page.locator('[data-full-quiz-stage] [data-start-full-quiz]').waitFor();
+
   const publicContext = await browser.newContext({ viewport: { width: 393, height: 844 }, serviceWorkers: 'block' });
   const bundleGate = Promise.withResolvers();
   const publicOrigin = 'https://japanese-study.test';
@@ -472,6 +563,8 @@ try {
     assert.equal(await initial.locator('.reading-practice:visible').count(), 0);
     const firstPlayer = await earlyAudio.elementHandle();
     bundleGate.resolve();
+    await initial.locator('#intermediate-reading-text .reader-block').first().waitFor();
+    await verifyShortReader(initial);
     await verifyLesson5Reader(initial);
     assert.equal(publicReaderRequests, 1, 'the early fetch is reused when the full reader starts');
     assert.equal(await initial.locator('html').getAttribute('data-intermediate-first-paint'), null);
@@ -514,6 +607,21 @@ try {
       assert.equal(await player.getAttribute('preload'), 'metadata');
       await entry.locator('[data-dock-play]').waitFor();
     }
+    const originalViewport = initial.viewportSize();
+    for (const [width, height] of [[320, 568], [568, 320], [667, 375], [390, 844]]) {
+      await initial.setViewportSize({width, height});
+      await initial.goto(`${publicOrigin}/#/lesson/${year4FirstIntermediate}/reading?item=paragraph1&mode=extension`);
+      const unified = initial.locator('#unified-reading-entry');
+      await unified.locator('[data-reader-mode="original"]:visible').click();
+      await unified.locator('.reader-block').nth(1).getByText(/すぐ隣/).waitFor();
+      await unified.locator('[data-reader-mode="practice"]:visible').click();
+      await unified.locator('[data-practice-mode="challenge"]').waitFor();
+      assert.equal(await initial.evaluate(() => document.documentElement.scrollWidth), width);
+      assert.ok(await unified.locator('[data-intermediate-tools]').evaluate(button => button.getBoundingClientRect().right <= innerWidth));
+      await unified.locator('[data-practice-mode="challenge"]').click();
+      assert.equal(await initial.evaluate(() => document.documentElement.scrollWidth), width);
+    }
+    await initial.setViewportSize(originalViewport);
   } finally {
     bundleGate.resolve();
     await publicContext.close();

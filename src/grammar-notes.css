@@ -3,11 +3,13 @@
   --grammar-accent: #174478;
   --grammar-alternate: #942b3d;
   --grammar-border: #779cc7;
+  --grammar-highlight-paper: #fff;
 }
 html[data-theme="dark"] {
   --grammar-accent: #92c5ff;
   --grammar-alternate: #7de0c0;
   --grammar-border: #a7c2e8;
+  --grammar-highlight-paper: #212731;
 }
 [data-grammar-hit="alternate"], .grammar-note-dialog[data-grammar-tone="alternate"] {
   --grammar-ink: var(--grammar-alternate);
@@ -53,7 +55,7 @@ html[data-theme="dark"] {
 [data-grammar-hit][data-grammar-open],
 .jpy5-focus-phrase[data-grammar-hit][data-grammar-open] {
   background: var(--book-tint,var(--purple-soft));
-  background: color-mix(in srgb, currentColor 16%, var(--book-surface,var(--paper)));
+  background: color-mix(in srgb, currentColor 16%, var(--grammar-highlight-paper));
   box-shadow: 0 0 0 1px currentColor;
 }
 @media (hover: hover) {

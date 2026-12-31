@@ -5,21 +5,50 @@ import {initialisePwa} from './src/pwa-client.mjs?v=pwa-1';
 import {configureJapanesePlaybackAudioSession} from './src/japanese-speech.mjs?v=ios-audio-session-1';
 import {initialiseInstallApp} from './src/install-app.mjs?v=install-app-1';
 import {createProgressSync} from './src/progress-sync.mjs?v=year4-text';
-import {REVIEW_STORAGE_KEY} from './src/progress-storage.mjs?v=firebase-sync-1';
+import {readGuestProgress,unscopedReviewCountsAreAmbiguous,withReviewLock} from './src/progress-storage.mjs?v=firebase-sync-1';
 
-import {studyDetailsHtml,studySearchText,cardExample} from './src/study-content.mjs';
+import {studyDetailsHtml,cardExample,studyExampleHtml,studyNoteHtml,studyPatternClarificationHtml,studySpellingClarificationHtml} from './src/study-content.mjs';
+import {studyVocabularyExampleHtml} from './src/study-vocabulary-examples.mjs';
+import {sourceCategory,sourceClarificationLabel,sourceExampleClarification,sourceMeaning,sourceNoteClarification,sourcePattern,sourcePronunciation,sourceReading,sourceSpelling,visibleSourceNotes} from './src/source-clarifications.mjs';
 import {lessonKey,materialUrl,parseCourseRoute} from './src/course-catalog.mjs';
 import {createGrammarLookup} from './src/grammar-lookup.mjs';
+import {createDiscovery} from './src/discover.mjs';
+import {readDailyQueueCount,readDailyStudyOverview} from './src/daily.mjs';
+import {dailyStorageKey} from './src/daily-store.mjs';
+import {contrastStorageKey} from './src/discover-review.mjs';
+import {dailyActivityLabels} from './src/study-overview.mjs';
+import {initialiseStudyBackup} from './src/study-backup.mjs';
 import {configureGrammarRecords} from './src/grammar-analysis.mjs';
-import {saveNavigation} from './src/navigation-state.mjs';
+import {recentLessonStore,saveNavigation} from './src/navigation-state.mjs';
 import {updatePracticeGrammar,clearPracticeGrammar} from './src/practice-grammar.mjs';
+import {basicVerbForms,buildCourseVerbs,canPracticeConjugation,causativePassiveSource,findCourseVerbs,politeVerbForm} from './src/course-verbs.mjs';
+import {courseVerbCardHtml,practiceFeedbackHtml,practiceModelHtml} from './src/course-verb-study.mjs';
 
 const localPreview=['127.0.0.1','localhost','[::1]'].includes(location.hostname);
-const state={all:[],references:[],lessons:[],scopeDeck:[],deck:[],index:0,revealed:false,quickSeen:0,seenKeys:new Set(),type:['all','vocabulary','grammar'].includes(readStorage('jp-study-deck-type'))?readStorage('jp-study-deck-type'):'all',direction:readStorage('jp-study-card-direction')==='zh-ja'?'zh-ja':'ja-zh',year:null,lesson:null,orderMode:readStorage('jp-study-card-order-mode')==='random'?'random':'sequential',reviewFilter:'all',reviewProgress:normalizeReviewProgress(readJsonStorage(REVIEW_STORAGE_KEY,{})),view:'courses',library:{query:'',years:[],lessons:[],types:[]}};
+const state={all:[],references:[],lessons:[],scopeDeck:[],deck:[],index:0,revealed:false,quickSeen:0,seenKeys:new Set(),type:['all','vocabulary','grammar'].includes(readStorage('jp-study-deck-type'))?readStorage('jp-study-deck-type'):'all',direction:readStorage('jp-study-card-direction')==='zh-ja'?'zh-ja':'ja-zh',year:null,lesson:null,orderMode:readStorage('jp-study-card-order-mode')==='random'?'random':'sequential',reviewFilter:'all',reviewProgress:readGuestProgress({getItem:key=>localStorage.getItem(key)}),view:'courses',library:{query:'',years:[],lessons:[],types:[]}};
 const $=selector=>document.querySelector(selector);
 const $$=selector=>[...document.querySelectorAll(selector)];
 const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const compactLessonLayout=window.matchMedia('(max-width:780px)');
+let dailySourceTrackingReady=false;
+const pendingSourceExposures=[];
+const dispatchSourceExposure=detail=>window.dispatchEvent(new CustomEvent('jp-study-daily-source-exposed',{detail}));
+function noteOpenedSource(sourceId){
+  if(!backupScopeReady||!sourceId)return;
+  const detail={sourceId,account:accountId??null,at:Date.now()};
+  if(dailySourceTrackingReady)dispatchSourceExposure(detail);
+  else pendingSourceExposures.push(detail);
+}
+const {mountDiscovery,searchMaterials,prewarm}=createDiscovery({
+  getLessons:()=>state.lessons,
+  getRecords:()=>({items:state.all,references:state.references}),
+  getAccountId:()=>accountId,
+  isScopeReady:()=>backupScopeReady,
+  onSourceOpen:noteOpenedSource,
+  onIndexReady:()=>{
+    if(state.view==='library'&&$('#grammar-lookup').hidden&&state.library.query.trim()&&!libraryComposing)refreshLibraryResults();
+  }
+});
 
 async function publicJson(path,signal){
   const response=await fetch(path,{cache:'default',signal});
@@ -31,7 +60,7 @@ async function loadCourseBoot(){
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),16000);
   try{
-    const bundle=await publicJson('./data/course-boot.json?v=course-release-1',controller.signal);
+    const bundle=await publicJson('./data/course-boot.json?v=journey-release-1',controller.signal);
     if(bundle?.version!==1||!Array.isArray(bundle.manifest?.lessons)||!bundle.manifest.lessons.length||!bundle.groups){
       throw new Error('課程資料格式無效');
     }
@@ -54,11 +83,7 @@ async function loadLessonReference(lesson){
     state.references.push(...items);
     const order=new Map(state.lessons.map((entry,index)=>[lessonKey(entry),index]));
     state.references.sort((a,b)=>(order.get(lessonKey(a))-order.get(lessonKey(b))) || (a.sourceOrder-b.sourceOrder));
-    if(state.view==='library'){
-      const focused=document.activeElement?.dataset.librarySource;
-      renderLibrary(false,{limit:libraryLimit,open:libraryOpenDetails()});
-      if(focused)$$('#library-grid [data-library-source]').find(link=>link.dataset.librarySource===focused)?.focus({preventScroll:true});
-    }
+    if(state.view==='library'&&$('#grammar-lookup').hidden&&!libraryComposing)refreshLibraryResults();
     window.dispatchEvent(new CustomEvent('jp-study-reference-loaded',{detail:lessonKey(lesson)}));
   }catch(error){console.warn(error);}
 }
@@ -72,7 +97,9 @@ async function loadData(){
     if(initialRoute.view==='courses'){
       earlyManifest=await publicJson('./data/manifest.json?v=course-reading-2').catch(()=>null);
       if(Array.isArray(earlyManifest?.lessons)){
+        state.lessons=earlyManifest.lessons;
         paintEarlyCourses(earlyManifest,{year:initialRoute.year,lesson:initialRoute.lesson,getAccountId:()=>accountId});
+        if(parseCourseRoute(location.hash).view==='courses') mountDiscovery($('#courses-view'),{ready:false});
       }
     }
     const bundle=await bootPromise;
@@ -89,18 +116,22 @@ async function loadData(){
     document.dispatchEvent(new Event('grammar-records-ready'));
     if(bundle)state.references=manifest.lessons.flatMap(lesson=>lesson.reference?bundle.groups[lesson.reference]:[]);
     initialiseFilters();resetDeck();
-    if(state.view==='library'){renderLibrary();libraryRendered=true;}
+    if(state.view==='library'){renderLibrary();libraryRendered=true;prewarm();}
     $('#edit-deck').disabled=false;
     await initialiseCourseApp({
-      manifest,items:state.all,references:state.references,switchView,localPreview,intermediateReader,
+      manifest,items:state.all,references:state.references,switchView,localPreview,intermediateReader,mountDiscovery,
       getReviewProgress:()=>state.reviewProgress,openReview:openLessonReview,
-      getAccountId:()=>accountId,restoreLibrary:restoreLibraryNavigation,speak:speakJapanese,
+      getDailyFlashcards,getFlashcardToday:()=>gradedCards(dailyCardCounts(todayGradesKey(accountId)),localDateKey()).size,
+      getAccountId:()=>accountId,isWorkbookScopeReady:()=>backupScopeReady,restoreLibrary:restoreLibraryNavigation,speak:speakJapanese,
       getReading:path=>bundle?.groups[path]
     });
+    dailySourceTrackingReady=true;
+    pendingSourceExposures.splice(0).forEach(dispatchSourceExposure);
     if(!bundle)manifest.lessons.filter(lesson=>lesson.reference).forEach(lesson=>void loadLessonReference(lesson));
   }catch(error){
     console.error(error);
-    $('#card-content').innerHTML='<p class="card-prompt">資料暫時載入唔到</p><h2 style="font-size:1.5rem">請重新整理頁面</h2>';
+    const cardContent=$('#card-content');
+    if(cardContent)cardContent.innerHTML='<p class="card-prompt">資料暫時載入唔到</p><h2 style="font-size:1.5rem">請重新整理頁面</h2>';
     $('#answer-actions').innerHTML='';
     $('#courses-view').textContent='課程資料暫時載入唔到，請重新整理頁面。';
     showToast(error.message||'教材載入失敗，請稍後再試。');
@@ -108,6 +139,7 @@ async function loadData(){
 }
 
 function openLessonReview(lesson,type,itemId){
+  returnReviewScope=null;
   state.year=lesson.schoolYear;
   state.lesson=lesson.lesson;
   state.type=['vocabulary','grammar'].includes(type)?type:'all';
@@ -124,18 +156,19 @@ function openLessonReview(lesson,type,itemId){
 }
 
 function currentPool(){return state.all.filter(item=>(state.type==='all'||item.type===state.type)&&item.schoolYear===state.year&&item.lesson===state.lesson&&(state.direction!=='zh-ja'||item.meaningZh?.trim()));}
-function labelFor(item){if(item.type==='reference')return '學校補充資料';return item.type==='grammar'?'文法 Grammar':`生字 · ${item.category||'Vocabulary'}`;}
-function japaneseFor(item){return item.title||item.pattern||item.kanji||item.kana;}
+function labelFor(item){if(item.type==='reference')return '學校補充資料';return item.type==='grammar'?'文法 Grammar':`生字 · ${sourceCategory(item)||'Vocabulary'}`;}
+function japaneseFor(item){return item.title||sourcePattern(item)||sourceSpelling(item)||item.kana;}
 function selectedLessonMeta(){return state.lessons.find(item=>item.schoolYear===state.year&&item.lesson===state.lesson)||state.all.find(item=>item.schoolYear===state.year&&item.lesson===state.lesson);}
 function updateCourseDetails(){
   const meta=selectedLessonMeta(),lessonItems=state.all.filter(item=>item.schoolYear===state.year&&item.lesson===state.lesson);
   const vocabularyCount=lessonItems.filter(item=>item.type==='vocabulary').length,grammarCount=lessonItems.filter(item=>item.type==='grammar').length;
   updateLessonBookContext();
-  $('#deck-summary').textContent=`第 ${state.year} 學年 · ${meta?.book||''} 第 ${state.lesson} 課 · ${{all:'生字＋文法',vocabulary:'生字',grammar:'文法'}[state.type]} · ${state.direction==='ja-zh'?'日→中':'中→日'}`;
+  const contentLabel={all:'生字＋文法',vocabulary:'生字',grammar:'文法'}[state.type];
+  $('#deck-summary').innerHTML=`第 ${state.year} 學年 · ${escapeHtml(meta?.book||'')} 第 ${state.lesson} 課<span class="review-summary-detail">${contentLabel} · ${state.direction==='ja-zh'?'日→中':'中→日'}</span>`;
   if(state.view==='review')updateViewHeading(meta);
   const deckBook=$('.deck-info span'),deckSummary=$('.deck-info p');
   if(deckBook)deckBook.textContent=meta?.book||'';
-  if(deckSummary)deckSummary.textContent=`現有 Lesson ${state.lesson}：${vocabularyCount} 個生字、${grammarCount} 項文法。`;
+  if(deckSummary)deckSummary.textContent=`第 ${state.lesson} 課有 ${vocabularyCount} 個生字、${grammarCount} 項文法。`;
   const omitted=state.direction==='zh-ja'?lessonItems.filter(item=>(state.type==='all'||item.type===state.type)&&!item.meaningZh?.trim()).length:0;
   $('#direction-note').hidden=!omitted;$('#direction-note').textContent=omitted?`${omitted} 項教材未提供中文意思，今次中文 → 日文模式暫不顯示。`:'';
   $('#mobile-direction-note').hidden=!omitted;$('#mobile-direction-note').textContent=$('#direction-note').textContent;
@@ -143,13 +176,124 @@ function updateCourseDetails(){
 
 let progressSync;
 let accountId;
-function saveReviewProgress(keys){writeStorage(REVIEW_STORAGE_KEY,JSON.stringify(state.reviewProgress));progressSync?.queue(state.reviewProgress,keys);}
-function setSyncedProgress(progress){const current=state.deck[state.index];state.reviewProgress=normalizeReviewProgress(progress);writeStorage(REVIEW_STORAGE_KEY,JSON.stringify(state.reviewProgress));if(state.scopeDeck.length){applyReviewFilter(current?reviewKeyFor(current):null);state.revealed=false;renderCard();}}
+let returnReviewScope=null;
+const recentReviewLessons=recentLessonStore(()=>accountId);
+function mostRecentReviewLesson(){
+  const entry=recentReviewLessons.read()[0];
+  return entry&&state.lessons.find(lesson=>lessonKey(lesson)===entry.key
+    &&state.all.some(card=>lessonKey(card)===entry.key));
+}
+function updateRecentReviewShortcut(){
+  const shortcut=$('#review-recent-lesson');
+  const recent=mostRecentReviewLesson();
+  shortcut.hidden=!recent&&!returnReviewScope;
+  shortcut.textContent=returnReviewScope?'返回原本卡組':'溫習上次課堂';
+  if(recent&&!returnReviewScope)shortcut.setAttribute('aria-label',`溫習上次課堂：第 ${recent.schoolYear} 學年 ${recent.book} 第 ${recent.lesson} 課`);
+  else shortcut.removeAttribute('aria-label');
+}
+function restoreReviewScope(){
+  if(!returnReviewScope)return;
+  const {year,lesson,filter,currentId}=returnReviewScope;
+  returnReviewScope=null;
+  state.year=year;
+  state.reviewFilter=filter;
+  $('#year-select').value=String(year);
+  populateLessonSelect(lesson,false);
+  resetDeck(currentId);
+}
+function setSyncedProgress(progress,{preserveView=false}={}){
+  const current=state.deck[state.index];
+  state.reviewProgress=normalizeReviewProgress(progress);
+  if(state.scopeDeck.length){
+    if(preserveView&&state.deck.length){
+      const counts=reviewCounts(state.scopeDeck,state.reviewProgress);
+      $$('[data-review-filter]').forEach(button=>{
+        button.querySelector('b').textContent=counts[button.dataset.reviewFilter];
+      });
+      if(current){
+        const record=reviewRecordFor(state.reviewProgress,current);
+        const marks={'mark-incorrect-button':record.status==='incorrect','mark-correct-button':record.status==='correct',
+          'bookmark-button':record.bookmarked===true};
+        for(const [id,pressed] of Object.entries(marks)){
+          const button=document.getElementById(id);
+          if(!button)continue;
+          button.classList.toggle('selected',pressed);
+          button.setAttribute('aria-pressed',String(pressed));
+          if(id==='bookmark-button'){
+            const label=pressed?'取消收藏':'收藏';
+            button.setAttribute('aria-label',label);
+            button.innerHTML=`${pressed?'★':'☆'}<small>收藏</small>`;
+          }
+        }
+      }
+    }else{
+      applyReviewFilter(current?reviewKeyFor(current):null);
+      state.revealed=false;
+      renderCard();
+    }
+  }
+  queueMicrotask(()=>window.dispatchEvent(new Event('jp-study-daily-flashcards-ready')));
+}
+function getDailyFlashcards(){
+  if(accountId)return progressSync?.active&&progressSync.user?.uid===accountId?state.reviewProgress.cards:null;
+  if(progressSync?.user)return null;
+  return state.reviewProgress.cards;
+}
+const progressReadTime=new Intl.DateTimeFormat('zh-HK',{dateStyle:'short',timeStyle:'short'});
 function renderAccount(user=null,status={state:'guest',message:'進度保存在此裝置'}){
   const guest=$('#account-guest-state'),signedIn=$('#account-user-state');
   guest.hidden=Boolean(user);signedIn.hidden=!user;
   if(user){$('#account-name').textContent=user.displayName||'Google 帳戶';$('#account-email').textContent=user.email||'';$('#sync-status').textContent=status.message;$('#sync-status').dataset.state=status.state;}
-  if(accountId!==user?.uid){accountId=user?.uid;window.dispatchEvent(new Event('jp-study-account-changed'));}
+  $('#sync-last-fetched').textContent=status.lastFetched
+    ?`上次讀取雲端進度 · ${progressReadTime.format(new Date(status.lastFetched))}`:'尚未讀取雲端進度';
+  const damage=$('#progress-damage');
+  damage.hidden=!status.damaged&&!status.archived;
+  damage.textContent=status.canRecover?'訪客閃卡紀錄已損壞。可從此瀏覽器的訪客備份修復。'
+    :status.damaged?'本機閃卡紀錄已損壞。更改前會先保留受損副本。'
+    :status.archived?'此瀏覽器已保留受損的閃卡紀錄副本。':'';
+  $('#guest-progress-recover').hidden=Boolean(user)||!status.canRecover;
+  const showGuestNotice=Boolean(user&&status.guestChangesStayedLocal);
+  let guestNotice=$('#guest-recovery-notice');
+  if(showGuestNotice&&(!guestNotice||guestNotice.hidden)){
+    const message='訪客的閃卡答題及收藏仍在此瀏覽器。登出後到「溫習」查看。';
+    if(!guestNotice){
+      guestNotice=document.createElement('p');guestNotice.id='guest-recovery-notice';
+      guestNotice.textContent=message;
+      $('#sync-status').after(guestNotice);
+    }
+    showToast(message);
+  }
+  if(guestNotice)guestNotice.hidden=!showGuestNotice;
+  const unsaved=status.state==='unsaved';
+  const guestStatus=guest.querySelector('p');
+  guestStatus.textContent=!user&&unsaved?status.message:localPreview?'本機預覽：帳戶同步已停用':'訪客的閃卡紀錄也保存在目前的瀏覽器。';
+  guestStatus.setAttribute('role','status');
+  let guestRetry=$('#guest-progress-retry');
+  if(!user&&unsaved&&!guestRetry){
+    guestRetry=document.createElement('button');
+    guestRetry.id='guest-progress-retry';guestRetry.className='account-button';guestRetry.type='button';
+    guestRetry.textContent='重試儲存';guestRetry.addEventListener('click',()=>void retryReviewProgress(true));
+    guest.append(guestRetry);
+  }
+  if(guestRetry)guestRetry.hidden=Boolean(user)||!unsaved;
+  const tools=$('#tools-button');
+  let indicator=tools.querySelector('[data-progress-unsaved]');
+  if(unsaved&&!indicator){
+    indicator=document.createElement('span');
+    indicator.dataset.progressUnsaved='';indicator.textContent='!';indicator.setAttribute('aria-hidden','true');
+    tools.append(indicator);
+  }
+  if(indicator)indicator.hidden=!unsaved;
+  if(unsaved||status.damaged)tools.setAttribute('aria-label',unsaved?'工具，閃卡紀錄尚未儲存':'工具，本機閃卡紀錄已損壞');
+  else tools.removeAttribute('aria-label');
+  if(accountId!==user?.uid){
+    accountId=user?.uid;
+    state.seenKeys.clear();state.quickSeen=0;
+    updateToday();
+    restoreReviewScope();
+    updateRecentReviewShortcut();
+    window.dispatchEvent(new Event('jp-study-account-changed'));
+  }
 }
 function requestMigration({merge}){
   const dialog=$('#migration-dialog'),conflict=$('#migration-conflict');
@@ -167,10 +311,12 @@ function resetDeck(currentId){
   state.revealed=false;state.quickSeen=0;state.seenKeys.clear();
   updateViewHeading();
   updateCourseDetails();
+  updateRecentReviewShortcut();
   renderCard();
 }
 
 function renderCard(){
+  if(!state.revealed)delete $('#flashcard').dataset.questionScroll;
   clearPracticeGrammar($('#flashcard'));
   const total=state.deck.length;
   const counts=reviewCounts(state.scopeDeck,state.reviewProgress);
@@ -179,7 +325,6 @@ function renderCard(){
   $('#card-position').textContent=total?(state.index>=total?`已到本輪最後 · ${total} 張`:`第 ${state.index+1}／${total} 張`):'目前沒有卡片';
   $('#session-type').textContent=state.orderMode==='random'?'隨機溫習':'循序溫習';
   $('#progress-fill').style.width=`${total?Math.min(state.index/total*100,100):0}%`;
-  $('#session-numbers').innerHTML=`<span><i class="number-dot good"></i><b>${state.quickSeen}</b> 已瀏覽</span><span>可直接按 → 換下一張</span>`;
   renderOrderModeToggle();
   $('#card-jump-row').hidden=!total;
   if(!total){
@@ -190,17 +335,17 @@ function renderCard(){
     return;
   }
   if(state.index>=total){renderFinished();return;}
-  $('#card-jump').max=total;$('#card-jump').value=state.index+1;$('#card-total-label').textContent=`/ ${total}`;
+  $('#card-jump').max=total;$('#card-jump').value='';
   const item=state.deck[state.index];
   const japanese=japaneseFor(item),reverse=state.direction==='zh-ja';
-  const schoolMeaning=item.meaningZh||'（學校教材未提供中文意思）';
+  const schoolMeaning=sourceMeaning(item)||'（學校教材未提供中文意思）';
   const frontText=reverse?schoolMeaning:japanese;
-  const frontReading=!reverse&&item.type==='vocabulary'&&item.kanji?`<p class="answer-reading" lang="ja">${escapeHtml(item.kana)}</p>`:'';
+  const frontReading=!reverse&&item.type==='vocabulary'&&item.kanji?`<p class="answer-reading" lang="ja">${escapeHtml(sourceReading(item))}</p>`:'';
   const frontLabel=reverse?'中文意思':item.type==='grammar'?'文法句型':item.kanji?'漢字表記':'平假名／片假名';
   $('#flashcard').className=`flashcard${item.type==='grammar'?' grammar-card':''}${state.revealed?' is-flipped':''}`;
   $('#flashcard').setAttribute('aria-label',state.revealed?'答案已顯示':'溫習卡，按下顯示答案');
-  $('#flashcard').innerHTML=`<div class="card-inner"><section class="card-face card-front" aria-hidden="${state.revealed}" ${state.revealed?'inert':''}><div class="card-topline"><span class="type-badge">${escapeHtml(labelFor(item))}</span><span>${state.index+1} / ${total}</span></div>${speakerButton()}<div class="card-content"><p class="face-label">${frontLabel}</p><h2 lang="${reverse?'zh-HK':'ja'}">${escapeHtml(frontText)}</h2>${frontReading}<p class="flip-hint">↻ 點擊翻面查看答案</p></div></section><section class="card-face card-back" aria-hidden="${!state.revealed}" ${!state.revealed?'inert':''}><div class="card-topline"><span class="back-badge">答案與內容</span><span>${state.index+1} / ${total}</span></div>${speakerButton()}<div class="card-content">${answerBackHtml(item,japanese,reverse)}<p class="flip-hint">↻ 點擊返回題目</p></div></section></div>`;
-  bindSpeakButtons(japanese);
+  $('#flashcard').innerHTML=`<div class="card-inner"><section class="card-face card-front" aria-hidden="${state.revealed}" ${state.revealed?'inert':''}><div class="card-topline"><span class="type-badge">${escapeHtml(labelFor(item))}</span></div>${speakerButton()}<div class="card-content"><p class="face-label">${frontLabel}</p><h2 lang="${reverse?'zh-HK':'ja'}">${escapeHtml(frontText)}</h2>${frontReading}<p class="flip-hint">↻ 點擊翻面查看答案</p></div></section><section class="card-face card-back" aria-hidden="${!state.revealed}" ${!state.revealed?'inert':''}><div class="card-topline"><span class="back-badge">答案與內容</span></div>${speakerButton()}<div class="card-content">${answerBackHtml(item,japanese,reverse)}<p class="flip-hint">↻ 點擊返回題目</p></div></section></div>`;
+  bindSpeakButtons(sourcePronunciation(item)||japanese);
   $('#view-study')?.addEventListener('click',event=>{event.stopPropagation();openStudyDetails(item);});
   renderAnswerActions(total);
 }
@@ -220,7 +365,7 @@ function renderAnswerActions(total=state.deck.length){
 }
 
 function renderReviewFilters(counts=reviewCounts(state.scopeDeck,state.reviewProgress)){
-  const labels={all:'全部',incorrect:'答錯',correct:'答對',bookmarked:'收藏'};
+  const labels={all:'全部',incorrect:'<span class="review-filter-scope">本卡組</span>答錯',correct:'答對',bookmarked:'收藏'};
   $('#review-filter-bar').innerHTML=Object.entries(labels).map(([filter,label])=>`<button type="button" class="review-filter ${state.reviewFilter===filter?'active':''}" data-review-filter="${filter}" aria-pressed="${state.reviewFilter===filter}"><span>${label}</span><b>${counts[filter]}</b></button>`).join('');
   $$('[data-review-filter]').forEach(button=>button.addEventListener('click',()=>setReviewFilter(button.dataset.reviewFilter)));
 }
@@ -247,15 +392,25 @@ function setOrderMode(mode){
   state.index=0;state.revealed=false;state.quickSeen=0;state.seenKeys.clear();
   renderCard();
 }
-function markCurrentCard(status){
+async function markCurrentCard(status){
   const item=state.deck[state.index];if(!item)return;
-  state.reviewProgress=setReviewStatus(state.reviewProgress,item,status);saveReviewProgress([reviewKeyFor(item)]);
-  renderCard();
+  const id=reviewKeyFor(item);
+  const account=accountId;
+  const time=new Date().toISOString();
+  const observed=reviewRecordFor(state.reviewProgress,item);
+  const progress=await progressSync.update(value=>setReviewStatus(value,item,status,time,observed),[id]);
+  if(progress&&account===accountId){
+    recordTodayGrade(account,id,localDateKey(new Date(time)));
+    window.dispatchEvent(new CustomEvent('jp-study-daily-flashcard-grade',{
+      detail:{id,status,account,lastReviewed:progress.cards[id].lastReviewed}
+    }));
+  }
 }
 function toggleCurrentBookmark(){
   const item=state.deck[state.index];if(!item)return;
-  state.reviewProgress=toggleReviewBookmark(state.reviewProgress,item);saveReviewProgress([reviewKeyFor(item)]);
-  renderCard();
+  const time=new Date().toISOString();
+  const observed=reviewRecordFor(state.reviewProgress,item);
+  void progressSync.update(value=>toggleReviewBookmark(value,item,time,observed),[reviewKeyFor(item)]);
 }
 function reconcileDeckForNavigation(direction){
   const current=state.deck[state.index];
@@ -277,6 +432,7 @@ function previousQuickCard(){
   if(!state.deck.length||state.index===0&&state.reviewFilter==='all')return;
   const moved=reconcileDeckForNavigation(-1);if(!moved)return;
   state.revealed=false;renderCard();
+  revealShortReviewCard();
 }
 function nextQuickCard(){
   if(!state.deck.length||state.index>=state.deck.length)return;
@@ -285,23 +441,33 @@ function nextQuickCard(){
   state.quickSeen=state.seenKeys.size;
   const moved=reconcileDeckForNavigation(1);if(!moved){renderCard();return;}
   state.revealed=false;renderCard();
+  revealShortReviewCard();
+}
+function revealShortReviewCard(){
+  const card=$('#flashcard');
+  if(compactLessonLayout.matches&&card.getBoundingClientRect().top<0)card.scrollIntoView({block:'start'});
 }
 
 function answerBackHtml(item,japanese,reverse){
-  const reading=item.type==='vocabulary'&&item.kanji?`<p class="answer-reading" lang="ja">${escapeHtml(item.kana)}</p>`:'';
-  const explanation=item.explanationZh||item.notes||'';
+  const reading=item.type==='vocabulary'&&item.kanji?`<p class="answer-reading" lang="ja">${escapeHtml(sourceReading(item))}</p>`:'';
+  const notes=visibleSourceNotes(item);
+  const correctedNotes=Array.isArray(notes)?notes.filter(note=>sourceNoteClarification(item,note)):[];
+  const explanation=item.explanationZh||(correctedNotes.length?notes.filter(note=>!correctedNotes.includes(note)).join(' '):notes)||'';
   const summary=item.supplementary?.contentSource==='ai_derived'?item.supplementary.meaningZh:'';
   const firstExample=cardExample(item);
-  const category=item.type==='grammar'?'文法':item.category||'生字';
+  const example=firstExample?(sourceExampleClarification(item,firstExample)
+    ?studyExampleHtml(item,firstExample,{showOriginal:false})
+    :`<span lang="ja">${escapeHtml(firstExample.ja)}</span><small>${escapeHtml(firstExample.zh)}</small>`):'';
+  const category=item.type==='grammar'?'文法':sourceCategory(item)||'生字';
   const answerLabel=reverse?'日文答案':'中文意思';
-  const schoolMeaning=item.meaningZh||'（學校教材未提供中文意思）';
+  const schoolMeaning=sourceMeaning(item)||'（學校教材未提供中文意思）';
   const questionText=reverse?schoolMeaning:japanese;
   const questionLanguage=reverse?'zh-HK':'ja';
-  const questionReading=!reverse&&item.type==='vocabulary'&&item.kanji?`<p class="answer-reading" lang="ja">${escapeHtml(item.kana)}</p>`:'';
+  const questionReading=!reverse&&item.type==='vocabulary'&&item.kanji?`<p class="answer-reading" lang="ja">${escapeHtml(sourceReading(item))}</p>`:'';
   const main=reverse
     ?`<p class="face-label">${answerLabel}</p><h2 lang="ja" class="back-main">${escapeHtml(japanese)}</h2>${reading}`
     :`<p class="face-label">${answerLabel}</p><h2 class="back-main" lang="zh-HK">${escapeHtml(schoolMeaning)}</h2><div class="back-term"><b lang="ja">${escapeHtml(japanese)}</b>${reading}</div>`;
-  return `<div class="card-retained-block"><small>題目</small><h3 class="retained-main" lang="${questionLanguage}">${escapeHtml(questionText)}</h3>${questionReading}</div><div class="card-revealed-details"><small>答案與內容</small>${main}<span class="back-category">${escapeHtml(category)}</span>${explanation?`<p class="answer-explain">${escapeHtml(explanation)}</p>`:''}${summary?`<div class="answer-supplementary"><b>AI 補充摘要</b><p>${escapeHtml(summary)}</p></div>`:''}${firstExample?`<div class="answer-example"><span lang="ja">${escapeHtml(firstExample.ja)}</span><small>${escapeHtml(firstExample.zh)}</small></div>`:''}<button type="button" id="view-study" class="study-detail-button">查看完整教材</button></div>`;
+  return `<div class="card-retained-block"><small>題目</small><h3 class="retained-main" lang="${questionLanguage}">${escapeHtml(questionText)}</h3>${questionReading}</div><div class="card-revealed-details"><small>答案與內容</small>${main}${studyPatternClarificationHtml(item,{showOriginal:false})}${studySpellingClarificationHtml(item,{showOriginal:false})}<span class="back-category">${escapeHtml(category)}</span>${explanation?`<p class="answer-explain">${escapeHtml(explanation)}</p>`:''}${correctedNotes.map(note=>`<div class="answer-explain">${studyNoteHtml(item,note,{showOriginal:false})}</div>`).join('')}${summary?`<div class="answer-supplementary"><b>AI 補充摘要</b><p>${escapeHtml(summary)}</p></div>`:''}${example?`<div class="answer-example">${example}</div>`:''}<div class="card-study-actions">${studyVocabularyExampleHtml(item,{collapsible:true})}<button type="button" id="view-study" class="study-detail-button">查看完整教材</button></div></div>`;
 }
 
 function speakerButton(){return '<button class="speak-button" data-speak type="button" aria-label="播放日文發音" title="播放日文發音"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12zm-2.5-8.7v2.06a7 7 0 0 1 0 13.28v2.06a9 9 0 0 0 0-17.4z"/></svg></button>';}
@@ -327,24 +493,143 @@ function speakJapanese(text){
   return true;
 }
 function updateCardFaces(){for(const face of $$('.card-face')){const hidden=face.classList.contains('card-front')?state.revealed:!state.revealed;face.inert=hidden;face.setAttribute('aria-hidden',String(hidden));}}
-function revealCard(){if(state.revealed||state.index>=state.deck.length)return;state.revealed=true;$('#flashcard').classList.add('is-flipped');$('#flashcard').setAttribute('aria-label','答案已顯示');updateCardFaces();renderAnswerActions();}
-function hideAnswer(){if(!state.revealed)return;state.revealed=false;$('#flashcard').classList.remove('is-flipped');$('#flashcard').setAttribute('aria-label','溫習卡，按下顯示答案');updateCardFaces();renderAnswerActions();}
+function alignMobileReviewAnswer(card,example){
+  if(!compactLessonLayout.matches)return;
+  const actions=$('#answer-actions');
+  const navTop=$('.primary-nav').getBoundingClientRect().top;
+  const padding=8;
+  const present=card.querySelector('.short-review-grade-jump');
+  const anchor=example?.open?example.querySelector('summary'):card.querySelector('.card-back .card-topline');
+  if(present&&present.previousElementSibling!==anchor)anchor.after(present);
+  const overflow=actions.getBoundingClientRect().bottom-navTop+padding;
+  const availableScroll=(example?.open?example:card).getBoundingClientRect().top-padding;
+  if(overflow>0){
+    window.scrollBy(0,Math.min(overflow,example?Math.max(0,availableScroll):availableScroll));
+  }
+  if(actions.getBoundingClientRect().bottom<=navTop||present)return;
+  const jump=document.createElement('button');
+  jump.type='button';
+  jump.className='short-review-grade-jump';
+  jump.textContent='跳至評分';
+  jump.addEventListener('click',event=>{
+    event.stopPropagation();
+    actions.scrollIntoView({block:'center'});
+    $('#mark-incorrect-button')?.focus({preventScroll:true});
+  });
+  anchor.after(jump);
+}
+function alignDesktopReviewExample(example){
+  const face=example.closest('.card-back');
+  if(!face?.clientHeight)return;
+  const topInFace=element=>{
+    let top=0;
+    for(let node=element;node&&node!==face;node=node.offsetParent)top+=node.offsetTop;
+    return top;
+  };
+  const padding=8;
+  const top=topInFace(example);
+  const height=face.clientHeight-2*padding;
+  const bottom=[face.querySelector('.flip-hint'),face.querySelector('#view-study'),example]
+    .filter(Boolean).map(element=>topInFace(element)+element.offsetHeight)
+    .find(edge=>edge-top<=height)??top+height;
+  // Only scroll the card. The page and the external grading row stay fixed in place.
+  face.scrollTop=Math.min(top-padding,Math.max(face.scrollTop,bottom+padding-face.clientHeight));
+}
+function revealCard(){
+  if(state.revealed||state.index>=state.deck.length)return;
+  const card=$('#flashcard');
+  if(compactLessonLayout.matches)card.dataset.questionScroll=String(window.scrollY);
+  state.revealed=true;
+  card.classList.add('is-flipped');
+  card.setAttribute('aria-label','答案已顯示');
+  updateCardFaces();
+  renderAnswerActions();
+  alignMobileReviewAnswer(card);
+}
+function hideAnswer(){
+  if(!state.revealed)return;
+  state.revealed=false;
+  const card=$('#flashcard');
+  card.classList.remove('is-flipped');
+  card.setAttribute('aria-label','溫習卡，按下顯示答案');
+  updateCardFaces();
+  renderAnswerActions();
+  if(compactLessonLayout.matches&&card.dataset.questionScroll!==undefined)window.scrollTo(0,Number(card.dataset.questionScroll));
+  delete card.dataset.questionScroll;
+}
 function renderFinished(){
   $('#progress-fill').style.width='100%';$('#flashcard').className='flashcard finished';
   $('#card-jump-row').hidden=true;
-  $('#flashcard').innerHTML=`<div class="finished-mark">✓</div><p class="eyebrow">SESSION COMPLETE</p><h2>已到本輪最後。</h2><p>今次已瀏覽 ${state.quickSeen} 張卡片。</p>`;
+  $('#flashcard').innerHTML=`<div class="finished-mark">✓</div><h2>已到本輪最後。</h2><p>本輪換卡 ${state.quickSeen} 張。</p>`;
   $('#flashcard').setAttribute('aria-label','已到本輪最後');
   $('#answer-actions').innerHTML='<button class="reveal-button" id="restart-button">再溫一次</button>';
   $('#restart-button').addEventListener('click',()=>resetDeck());
 }
 
 function localDateKey(date=new Date()){return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;}
-function todayCounts(){const saved=readJsonStorage('jp-study-today',{});return saved&&typeof saved==='object'&&!Array.isArray(saved)?saved:{};}
+const todayStorageKey=uid=>uid?`jp-study-today:account:${encodeURIComponent(uid)}`:'jp-study-today';
+const todayGradesKey=uid=>uid?`jp-study-today-graded:account:${encodeURIComponent(uid)}`:'jp-study-today-graded';
+function dailyCardCounts(key){
+  const saved=readJsonStorage(key,{});
+  return saved&&typeof saved==='object'&&!Array.isArray(saved)?saved:{};
+}
+function todayCounts(uid){
+  if(!uid&&unscopedReviewCountsAreAmbiguous({getItem:readStorage}))return {};
+  return dailyCardCounts(todayStorageKey(uid));
+}
 function todayCount(saved,key){return Number.isSafeInteger(saved[key])&&saved[key]>=0?saved[key]:0;}
-function incrementToday(){const key=localDateKey(),saved=todayCounts();saved[key]=todayCount(saved,key)+1;writeStorage('jp-study-today',JSON.stringify(saved));updateToday();}
-function updateToday(){$('#today-count').textContent=`${todayCount(todayCounts(),localDateKey())} 張`;}
+function incrementToday(){
+  const uid=accountId,key=localDateKey();
+  void progressSync.prepareStorage().then(()=>withReviewLock(todayStorageKey(uid),()=>{
+    const saved=todayCounts(uid);
+    saved[key]=todayCount(saved,key)+1;
+    writeStorage(todayStorageKey(uid),JSON.stringify(saved));
+    if(uid===accountId)updateToday();
+  })).catch(()=>showToast('無法保存本機紀錄，請檢查瀏覽器儲存空間或私隱設定。'));
+}
+function gradedCards(saved,day){
+  return new Set(Array.isArray(saved[day])?saved[day].filter(id=>typeof id==='string'):[]);
+}
+function recordTodayGrade(uid,id,day){
+  const key=todayGradesKey(uid);
+  void withReviewLock(key,()=>{
+    const saved=dailyCardCounts(key),cards=gradedCards(saved,day);
+    if(!cards.has(id)){
+      cards.add(id);
+      saved[day]=[...cards];
+      writeStorage(key,JSON.stringify(saved));
+    }
+    if(uid===accountId)updateToday();
+  }).catch(()=>showToast('無法保存本機紀錄，請檢查瀏覽器儲存空間或私隱設定。'));
+}
+function updateToday(){
+  const day=localDateKey();
+  $('#today-count').textContent=`${todayCount(todayCounts(accountId),day)} 張`;
+  $('#today-graded-count').textContent=`${gradedCards(dailyCardCounts(todayGradesKey(accountId)),day).size} 張`;
+}
 function normalizeSearch(value){return String(value??'').normalize('NFKC').replace(/\s+/g,'').toLocaleLowerCase();}
-function searchableText(item){return normalizeSearch(studySearchText(item));}
+function updateReviewQueue(){
+  const overview=state.view==='review'?readDailyStudyOverview(accountId):null;
+  const count=overview?.queued??readDailyQueueCount(accountId);
+  const link=$('#review-queue');
+  link.querySelector('b').textContent=`${count} 題`;
+  link.setAttribute('aria-label',`已排 ${count} 題，查看練習清單`);
+  const today=$('#review-study');
+  const tomorrow=$('#review-tomorrow');
+  const activity=overview&&[overview.trail&&`辨析 ${overview.trail} 題`,overview.remedial&&`補弱 ${overview.remedial} 題`].filter(Boolean);
+  const dailyAttempts=overview&&overview.first+overview.retries;
+  today.querySelector('b').textContent=overview?`${overview.totalAttempts} ${activity.length?'項':'次'}作答`:'—';
+  const details=!overview?[]:activity.length?[dailyAttempts&&`每日 ${dailyAttempts} 次`,...activity].filter(Boolean)
+    :[overview.first&&`練習 ${overview.first}`,overview.early&&`提早 ${overview.early}`,
+      overview.retried&&`加練 ${overview.retried}`,overview.unclassified&&`其他 ${overview.unclassified}`].filter(Boolean);
+  today.querySelector('small').textContent=details.join(' · ');
+  const due=Boolean(overview?.due);
+  tomorrow.querySelector('span').textContent=due?'今日待重溫':'明日起重溫';
+  tomorrow.href=due?'#/courses?daily=due':'#/courses?daily=next';
+  tomorrow.querySelector('b').textContent=overview?`${due?overview.due:overview.tomorrow} 項`:'—';
+  today.setAttribute('aria-label',overview?['今日練習',`${overview.totalAttempts} ${activity.length?'項':'次'}作答`,
+    ...(dailyAttempts?[`每日練習 ${dailyAttempts} 次`,...dailyActivityLabels(overview)]:[]),...activity].join('，'):'查看練習記錄');
+}
 
 function sortedUnique(values){return [...new Set(values)].sort((a,b)=>String(a).localeCompare(String(b),undefined,{numeric:true}));}
 function readStorage(key){try{return localStorage.getItem(key);}catch{return null;}}
@@ -369,7 +654,7 @@ function initialiseFilters(){
   saveLibraryFilters();
 }
 function populateYearSelect(years){$('#year-select').innerHTML=years.map(year=>`<option value="${year}">第 ${year} 學年</option>`).join('');$('#year-select').value=String(state.year);}
-function populateLessonSelect(preferred){
+function populateLessonSelect(preferred,persist=true){
   const entries=orderCurriculumLessons(state.lessons.filter(item=>item.schoolYear===state.year),state.year)
     .filter(meta=>state.all.some(item=>item.schoolYear===meta.schoolYear&&item.book===meta.book&&item.lesson===meta.lesson))
     .map(meta=>({lesson:meta.lesson,meta}));
@@ -380,7 +665,7 @@ function populateLessonSelect(preferred){
   $('#lesson-select').innerHTML=groups.size>1?[...groups].map(([book,items])=>`<optgroup label="${escapeHtml(book)}">${items.map(option).join('')}</optgroup>`).join(''):entries.map(option).join('');
   $('#lesson-select').value=String(state.lesson);
   updateLessonBookContext();
-  writeStorage('jp-study-deck-year',String(state.year));writeStorage('jp-study-deck-lesson',String(state.lesson));
+  if(persist){writeStorage('jp-study-deck-year',String(state.year));writeStorage('jp-study-deck-lesson',String(state.lesson));}
 }
 function updateLessonBookContext(){
   const meta=selectedLessonMeta(),book=meta?.book||'';
@@ -405,7 +690,7 @@ function updateLibraryFilterControls(){
     const trigger=root.querySelector('.filter-trigger'),label=trigger.querySelector('span').textContent;
     badge.textContent=String(count);badge.hidden=!count;trigger.classList.toggle('active',Boolean(count));trigger.setAttribute('aria-label',count?`${label}，已選 ${count} 項`: `${label}，全部`);
   }
-  $('#clear-filters').hidden=!state.library.query&&!['years','lessons','types'].some(key=>state.library[key].length);
+  $('#clear-filters').hidden=!['years','lessons','types'].some(key=>state.library[key].length);
 }
 function closeFilterMenus(except=null){$$('.library-filter').forEach(root=>{if(root===except)return;root.querySelector('.filter-menu').hidden=true;root.querySelector('.filter-trigger').setAttribute('aria-expanded','false');});}
 function clearLibraryFilter(key){state.library[key]=[];$(`[data-library-filter="${key}"]`).querySelectorAll('input').forEach(input=>input.checked=false);if(key==='years')refreshLibraryLessonFilter();updateLibraryFilterControls();saveLibraryFilters();renderLibrary();}
@@ -416,6 +701,8 @@ const lookup = createGrammarLookup($('#grammar-lookup'), () => {
 });
 let libraryLimit=60;
 let libraryHistoryTimer;
+let libraryComposing=false;
+let libraryRelatedHtml='';
 function libraryOpenDetails(){
   return $$('#library-grid .library-card').flatMap(card=>[...card.querySelectorAll('details')].flatMap((node,index)=>
     node.open?[[card.dataset.itemId,index]]:[]));
@@ -446,10 +733,31 @@ function scheduleLibraryPosition(){
     if(location.href===url)saveLibraryPosition(document.activeElement?.dataset.librarySource);
   },150);
 }
-$('#library-grid').addEventListener('click',event=>{
+function focusLibrarySource(id){
+  const link=$$('#library-materials [data-library-source]').find(link=>link.dataset.librarySource===id);
+  const details=link?.closest('details');
+  if(details)details.open=true;
+  link?.focus({preventScroll:true});
+}
+function refreshLibraryResults(){
+  const focused=document.activeElement?.dataset.librarySource;
+  renderLibrary(false,{limit:libraryLimit,open:libraryOpenDetails()});
+  if(focused)focusLibrarySource(focused);
+}
+$('#library-materials').addEventListener('click',event=>{
   const source=event.target.closest('[data-library-source]');
-  if(source&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){
-    saveLibraryPosition(source.dataset.librarySource);
+  if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){
+    if(source)saveLibraryPosition(source.dataset.librarySource);
+    if(event.isTrusted&&!event.defaultPrevented){
+      const summary=event.target.closest('.library-card > .library-details > summary');
+      if(summary&&!summary.parentElement.open)noteOpenedSource(summary.closest('.library-card').dataset.itemId);
+      if(source&&parseCourseRoute(source.hash).itemId===source.dataset.librarySource)noteOpenedSource(source.dataset.librarySource);
+    }
+  }
+  const speak=event.target.closest('[data-library-speak]');
+  if(speak){
+    const item=state.all.find(entry=>entry.id===speak.dataset.librarySpeak)||state.references.find(entry=>entry.id===speak.dataset.librarySpeak);
+    if(item)speakJapanese(sourcePronunciation(item)||japaneseFor(item));
   }
 });
 $('#library-grid').addEventListener('toggle',scheduleLibraryPosition,true);
@@ -484,7 +792,7 @@ function restoreLibraryNavigation(route,position){
     const url=location.href;
     requestAnimationFrame(()=>{
       if(url!==location.href)return;
-      $$('#library-grid [data-library-source]').find(link=>link.dataset.librarySource===position.focusedItem)?.focus({preventScroll:true});
+      focusLibrarySource(position.focusedItem);
       window.scrollTo(0,position.scroll);
     });
   }else{
@@ -494,22 +802,86 @@ function restoreLibraryNavigation(route,position){
     });
   }
 }
+function libraryCard(item,match){
+  const japanese=japaneseFor(item),meaning=sourceMeaning(item),id=escapeHtml(item.id);
+  return `<article class="library-card" data-item-id="${id}" data-grammar-source-id="${id}" data-grammar-lesson-key="${lessonKey(item)}">
+    <div class="library-card-top">
+      <span class="type-badge">${escapeHtml(labelFor(item))}</span>
+      <span class="library-card-meta">${escapeHtml(item.book)} · 第 ${item.schoolYear} 學年 · 第 ${item.lesson} 課</span>
+      <button class="library-speak" data-library-speak="${id}" aria-label="播放 ${escapeHtml(japanese)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12zm-2.5-8.7v2.06a7 7 0 0 1 0 13.28v2.06a9 9 0 0 0 0-17.4z"/></svg></button>
+    </div>
+    <h2 lang="ja">${escapeHtml(japanese)}</h2>
+    ${item.kanji?`<div class="library-reading" lang="ja">${escapeHtml(sourceReading(item))}</div>`:''}
+    ${match?`<p class="library-match">相符：${escapeHtml(match.matchLabel)}</p>`:''}
+    ${match?.context?`<p class="library-match-example" lang="${match.contextLang}">${escapeHtml(match.context)}${match.contextClarified?`<small lang="zh-HK">${escapeHtml(sourceClarificationLabel)}</small>`:''}</p>`:''}
+    ${meaning?`<div class="library-meaning">${escapeHtml(meaning)}</div>`:''}
+    ${item.explanationZh?`<p class="library-explain">${escapeHtml(item.explanationZh)}</p>`:''}
+    ${studyDetailsHtml(item,{additionalExampleHtml:studyVocabularyExampleHtml(item)})}
+    <a class="library-source" data-library-source="${id}" href="${escapeHtml(match?.href||materialUrl(item))}">回原課 <span aria-hidden="true">→</span></a>
+  </article>`;
+}
+function libraryRelatedSection(title,rows){
+  if(!rows.length)return '';
+  const link=row=>`<li><a href="${escapeHtml(row.href)}" data-library-source="${escapeHtml(row.id)}">
+    <strong${row.lang?' lang="ja"':''}>${escapeHtml(row.title)}</strong>
+    <small>${escapeHtml(row.metadata)} · 相符：${escapeHtml(row.matchLabel)}</small>
+    <span aria-hidden="true">→</span>
+  </a></li>`;
+  return `<section class="library-related-group"><h2>${title}</h2>
+    <ul>${link(rows[0])}</ul>
+    ${rows.length>1?`<details><summary>其餘 ${rows.length-1} 項</summary><ul>${rows.slice(1).map(link).join('')}</ul></details>`:''}
+  </section>`;
+}
 function renderLibrary(more=false,position=null){
   renderActiveFilters();
+  const query=state.library.query.trim(),filters=state.library;
+  const pageSize=60;
   const open=position?.open||(more?libraryOpenDetails():[]);
-  libraryLimit=position?.limit||(more?libraryLimit+60:60);
-  const query=normalizeSearch(state.library.query.trim());
+  libraryLimit=position?.limit||(more?libraryLimit+pageSize:pageSize);
   const archive=[...state.all,...state.references];
-  const items=archive.filter(item=>(!state.library.years.length||state.library.years.includes(String(item.schoolYear)))&&(!state.library.lessons.length||state.library.lessons.includes(String(item.lesson)))&&(!state.library.types.length||state.library.types.includes(item.type))&&(!query||searchableText(item).includes(query)));
-  $('#result-count').textContent=`${items.length} 項內容`;
-  const activeCount=['years','lessons','types'].filter(key=>state.library[key].length).length+(query?1:0);$('.result-summary span').textContent=activeCount?`已套用 ${activeCount} 組條件`:`全部 ${archive.length} 項內容`;
-  $('#library-grid').innerHTML=items.length?items.slice(0,libraryLimit).map(item=>{const japanese=japaneseFor(item);return `<article class="library-card" data-item-id="${escapeHtml(item.id)}" data-grammar-source-id="${escapeHtml(item.id)}" data-grammar-lesson-key="${lessonKey(item)}"><div class="library-card-top"><span class="type-badge">${escapeHtml(labelFor(item))}</span><button class="library-speak" data-library-speak="${escapeHtml(item.id)}" aria-label="播放 ${escapeHtml(japanese)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12zm-2.5-8.7v2.06a7 7 0 0 1 0 13.28v2.06a9 9 0 0 0 0-17.4z"/></svg></button><span>${escapeHtml(item.book)} · Year ${item.schoolYear} · Lesson ${String(item.lesson).padStart(2,'0')}</span></div><h2 lang="ja">${escapeHtml(japanese)}</h2>${item.kanji?`<div class="library-reading" lang="ja">${escapeHtml(item.kana)}</div>`:''}${item.meaningZh?`<div class="library-meaning">${escapeHtml(item.meaningZh)}</div>`:''}${item.explanationZh?`<p class="library-explain">${escapeHtml(item.explanationZh)}</p>`:''}${studyDetailsHtml(item)}<a class="library-source" data-library-source="${escapeHtml(item.id)}" href="${materialUrl(item)}">回原課 <span aria-hidden="true">→</span></a></article>`;}).join(''):'<div class="empty-state"><b>搵唔到相符內容</b><br>試吓其他日文、假名、中文關鍵字或者篩選條件。</div>';
+  const inScope=item=>(!filters.years.length||filters.years.includes(String(item.schoolYear)))
+    &&(!filters.lessons.length||filters.lessons.includes(String(item.lesson)));
+  const accepts=item=>inScope(item)&&(!filters.types.length||filters.types.includes(item.type));
+  const matches=query
+    ?searchMaterials(query,{limit:libraryLimit,accepts:row=>row.record&&accepts(row.record)})
+    :null;
+  const related=query&&!filters.types.length
+    ?searchMaterials(query,{limit:Infinity,accepts:row=>row.kind==='lesson'?inScope(row)
+      :row.kind==='trail'&&!filters.years.length&&!filters.lessons.length}).results
+    :[];
+  const extras=$('#library-related');
+  const extrasHtml=libraryRelatedSection('句型辨析',related.filter(row=>row.kind==='trail'))
+    +libraryRelatedSection('課堂',related.filter(row=>row.kind==='lesson'));
+  // Text indexing affects the material cards. Keep the related links and their focus intact.
+  if(libraryRelatedHtml!==extrasHtml){
+    extras.innerHTML=extrasHtml;
+    libraryRelatedHtml=extrasHtml;
+  }
+  extras.hidden=!related.length;
+  const browse=matches?[]:archive.filter(accepts);
+  const total=matches?.total??browse.length;
+  $('#result-count').textContent=`${total} 項教材`;
+  const activeCount=['years','lessons','types'].filter(key=>filters[key].length).length;
+  $('.result-summary span').textContent=matches?.pending?'搜尋教材全文中…'
+    :activeCount?`已套用 ${activeCount} 組篩選`:'';
+  const cards=matches?matches.results.map(row=>libraryCard(row.record,row)):browse.slice(0,libraryLimit).map(item=>libraryCard(item));
+  const grid=$('#library-grid');
+  grid.classList.toggle('library-grid-ranked',Boolean(query));
+  grid.innerHTML=cards.length?cards.join(''):matches?.pending?''
+    :'<div class="empty-state"><b>搵唔到相符教材</b><br>試吓其他日文、假名、中文關鍵字或者篩選條件。</div>';
   applyLibraryDetails(open);
-  if(items.length>libraryLimit){$('#library-grid').insertAdjacentHTML('beforeend',`<button type="button" class="library-more" id="library-more">顯示更多（已顯示 ${Math.min(libraryLimit,items.length)} / ${items.length}）</button>`);$('#library-more').addEventListener('click',()=>renderLibrary(true));}
-  updatePracticeGrammar($('#library-grid'),null,'.library-card [lang="ja"]',{
-    keyFor:el=>el.closest('[data-grammar-lesson-key]')?.dataset.grammarLessonKey
+  if(total>libraryLimit){
+    grid.insertAdjacentHTML('beforeend',`<button type="button" class="library-more" id="library-more">顯示更多（已顯示 ${libraryLimit} / ${total}）</button>`);
+    $('#library-more').addEventListener('click',()=>{
+      const previousLimit=libraryLimit;
+      renderLibrary(true);
+      grid.querySelectorAll('.library-source')[previousLimit]?.focus();
+    });
+  }
+  updatePracticeGrammar(grid,null,'.library-card h2[lang="ja"], .library-card .library-details [lang="ja"]',{
+    keyFor:el=>el.closest('[data-grammar-lesson-key]')?.dataset.grammarLessonKey,
+    toggleHost:$('#library-grammar-tools')
   });
-  $$('[data-library-speak]').forEach(button=>button.addEventListener('click',()=>{const item=archive.find(entry=>entry.id===button.dataset.librarySpeak);if(item)speakJapanese(japaneseFor(item));}));
   if(!position)scheduleLibraryPosition();
 }
 
@@ -537,6 +909,9 @@ async function switchView(view,{route=true,lesson,preserveScroll=false}={}){
   const previous=state.view;
   if(previous!==view&&Object.hasOwn(viewScroll,previous))viewScroll[previous]=window.scrollY;
   state.view=view;$$('.view').forEach(panel=>panel.classList.toggle('active',panel.id===`${view}-view`));
+  const activity=$('#today-flashcards');
+  activity.hidden=view!=='review';
+  if(activity.hidden)activity.open=false;
   const activeNav=view==='lesson'?'courses':view==='remedial'?'review':view==='conjugation'?'library':view;
   $$('.nav-item').forEach(item=>{
     const active=item.dataset.view===activeNav;
@@ -545,12 +920,16 @@ async function switchView(view,{route=true,lesson,preserveScroll=false}={}){
     else item.removeAttribute('aria-current');
   });
   updateViewHeading(view==='review'?selectedLessonMeta():lesson);
-  if(view==='library'&&!libraryRendered&&state.all.length){renderLibrary();libraryRendered=true;}
+  if(view==='review'){updateRecentReviewShortcut();updateReviewQueue();}
+  if(view==='library'&&!libraryRendered&&state.all.length){renderLibrary();libraryRendered=true;prewarm();}
   if(view==='conjugation'){
-    const section = parseCourseRoute(location.hash).section;
-    if(section) conjugationState.section = section;
     await loadConjugation();
-    if(section) renderConjugation();
+    if(state.view!==view)return;
+    const openedPractice=applyConjugationRoute();
+    renderConjugation();
+    if(openedPractice)requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(state.view==='conjugation')$('#verb-transform-input')?.focus();
+    }));
   }
   if(!preserveScroll){
     if(!Object.hasOwn(viewScroll,view))window.scrollTo(0,0);
@@ -558,29 +937,80 @@ async function switchView(view,{route=true,lesson,preserveScroll=false}={}){
   }
 }
 
-const conjugationState={forms:[],verbs:[],keigo:null,quick:null,plain:null,derived:null,quickVerb:'待ちます',plainType:'verb',formId:'dictionary',section:'basic',group:'ALL',query:'',revealed:false,loaded:false};
+const conjugationPageSize=12;
+const conjugationState={forms:[],verbs:[],courseVerbs:[],keigo:null,quick:null,plain:null,derived:null,quickVerb:'待ちます',plainType:'verb',formId:'dictionary',section:'basic',group:'ALL',query:'',revealed:false,loaded:false,limit:conjugationPageSize,practice:null,composing:false};
 async function loadConjugation(){
   if(conjugationState.loaded)return;
   try{
     const [forms,verbs,keigo,quick,plain,derived]=await Promise.all(['./data/conjugation/forms.json','./data/conjugation/verbs.json','./data/conjugation/keigo.json','./data/conjugation/quick-reference.json','./data/conjugation/plain-forms.json','./data/conjugation/derived-forms.json'].map(async path=>{const r=await fetch(path,{cache:'no-cache'});if(!r.ok)throw new Error(path);return r.json();}));
-    conjugationState.forms=forms;conjugationState.verbs=verbs;conjugationState.keigo=keigo;conjugationState.quick=quick;conjugationState.plain=plain;conjugationState.derived=derived;conjugationState.loaded=true;renderConjugation();
+    conjugationState.forms=[politeVerbForm,...forms];conjugationState.verbs=verbs;
+    conjugationState.courseVerbs=buildCourseVerbs(state.all,verbs);
+    conjugationState.keigo=keigo;conjugationState.quick=quick;conjugationState.plain=plain;conjugationState.derived=derived;conjugationState.loaded=true;
   }catch(error){$('#conjugation-rule-card').textContent='詞形資料暫時載入唔到。';console.error(error);}
 }
+function applyConjugationRoute(){
+  const {section}=parseCourseRoute(location.hash);
+  if(section)conjugationState.section=section;
+  const parameters=new URLSearchParams(location.hash.split('?')[1]);
+  const id=parameters.get('verb'),form=parameters.get('form');
+  const verb=conjugationState.courseVerbs.find(entry=>entry.id===id);
+  if(!canPracticeConjugation(verb,form))return false;
+  conjugationState.section='basic';
+  conjugationState.group='ALL';
+  conjugationState.formId=form;
+  conjugationState.query=verb.forms.dictionary[0];
+  conjugationState.revealed=false;
+  conjugationState.limit=conjugationPageSize;
+  conjugationState.practice={id:verb.id,draft:'',checked:false,revealed:false};
+  $('#conjugation-search').value=conjugationState.query;
+  return true;
+}
+document.addEventListener('grammar-records-ready',()=>{
+  if(!conjugationState.loaded)return;
+  conjugationState.courseVerbs=buildCourseVerbs(state.all,conjugationState.verbs);
+  if(state.view==='conjugation'){applyConjugationRoute();renderConjugation();}
+});
 function selectedConjugation(){return conjugationState.forms.find(form=>form.id===conjugationState.formId);}
 function renderConjugation(){
   const form=selectedConjugation();if(!form)return;
   $('#conjugation-basic').hidden=conjugationState.section!=='basic';$('#conjugation-reference').hidden=conjugationState.section==='basic';$('#derived-forms-reference').hidden=conjugationState.section!=='basic';$$('[data-conjugation-section]').forEach(button=>button.classList.toggle('active',button.dataset.conjugationSection===conjugationState.section));
   if(conjugationState.section!=='basic'){renderConjugationReference();return;}
   $('#conjugation-selector').innerHTML=conjugationState.forms.map(item=>`<button class="${item.id===form.id?'active':''}" data-conjugation-form="${item.id}"><b lang="ja">${item.japaneseName}</b><small>第${item.lesson}課</small></button>`).join('');
-  $('#conjugation-rule-card').innerHTML=`<div><p class="eyebrow">大家的日本語${form.course?` ${form.course}`:''} · 第${form.lesson}課</p><h2 lang="ja">${form.japaneseName}</h2><p>${form.description}</p></div><div class="conjugation-rules">${form.rules.map(rule=>`<section><b>${rule[0]}</b><span>${rule[1]}</span><em lang="ja">${rule[2]}</em></section>`).join('')}</div>${form.relatedNote?`<p class="related-note">${form.relatedNote}</p>`:''}<small class="source-note">來源：${form.sourceFile}</small>`;
-  $('#conjugation-answer-toggle').textContent=conjugationState.revealed?'🙈 隱藏答案':'👀 顯示答案';
-  const query=normalizeSearch(conjugationState.query);
-  const verbs=conjugationState.verbs.filter(verb=>{const values=[...verb.masu,...Object.values(verb.forms).flat(),verb.meaning,verb.group].join(' ');return (conjugationState.group==='ALL'||verb.group===conjugationState.group)&&(!query||normalizeSearch(values).includes(query));});
-  $('#conjugation-summary').textContent=`${verbs.length} 個例子 · ${conjugationState.revealed?'答案已顯示':'先諗答案，再揭曉'}`;
-  $('#conjugation-list').innerHTML=verbs.length?verbs.map(verb=>{const answer=verb.forms[form.id],negative=verb.forms.conditionalNegative;const result=form.id==='conditional'?`<div class="conjugation-answer ${conjugationState.revealed?'revealed':''}"><small>肯定</small><h2 lang="ja">${conjugationState.revealed?answer[0]:'？'}</h2><p lang="ja">${conjugationState.revealed?answer[1]:'答えを隠しています'}</p></div><div class="conjugation-answer ${conjugationState.revealed?'revealed':''}"><small>否定</small><h2 lang="ja">${conjugationState.revealed?negative[0]:'？'}</h2><p lang="ja">${conjugationState.revealed?negative[1]:'答えを隠しています'}</p></div>`:`<div class="conjugation-answer ${conjugationState.revealed?'revealed':''}"><h2 lang="ja">${conjugationState.revealed?answer[0]:'？'}</h2><p lang="ja">${conjugationState.revealed?answer[1]:'答えを隠しています'}</p></div>`;return `<article class="conjugation-verb ${form.id==='conditional'?'conditional-verb':''}"><div><span class="type-badge">${verb.group}組</span><h2 lang="ja">${verb.masu[0]}</h2><p lang="ja">${verb.masu[1]}</p><small>${verb.meaning}</small></div><div class="conjugation-arrow">→</div><div class="conjugation-results">${result}</div></article>`;}).join(''):'<div class="empty-state"><b>搵唔到相符動詞</b><br>試吓日文、假名、ます形、辭書形或英文意思。</div>';
+  $('#conjugation-rule-card').innerHTML=`<div><p class="eyebrow">${form.editorial?'App 補充解說 · ':''}大家的日本語${form.course?` ${form.course}`:''} · 第${form.lesson}課</p><h2 lang="ja">${form.japaneseName}</h2><p>${form.description}</p></div><div class="conjugation-rules">${form.rules.map(rule=>`<section><b>${rule[0]}</b><span>${rule[1]}</span><em lang="ja">${rule[2]}</em></section>`).join('')}</div>${form.relatedNote?`<p class="related-note">${form.relatedNote}</p>`:''}${form.source?`<a class="source-note" href="${escapeHtml(form.source)}">查看原課</a>`:`<small class="source-note">來源：${form.sourceFile}</small>`}`;
+  if(form.id==='causativePassive')$('#conjugation-rule-card').insertAdjacentHTML('beforeend',`<div><small class="verb-study-label">App 補充解說</small><p>例如「読む」可用完整形「読ませられる」，口語也常說「読まされる」。第 I 組以「す」結尾的動詞用完整形，例如「話させられる」。</p><a class="source-note" href="${causativePassiveSource}">查看使役受身的原課例句</a></div>`);
+  renderConjugationResults();
   renderDerivedForms();
   requestAnimationFrame(revealSelectedForm);
-  $$('[data-conjugation-form]').forEach(button=>button.addEventListener('click',()=>{conjugationState.formId=button.dataset.conjugationForm;renderConjugation();}));
+  $$('[data-conjugation-form]').forEach(button=>button.addEventListener('click',()=>{
+    changeVerbForm(button.dataset.conjugationForm);
+    $('.conjugation-selector .active')?.focus({preventScroll:true});
+  }));
+}
+function changeVerbForm(form, practiceId){
+  conjugationState.formId=form;
+  if(!practiceId)conjugationState.limit=conjugationPageSize;
+  conjugationState.practice=practiceId?{id:practiceId,draft:'',checked:false,revealed:false}:null;
+  renderConjugation();
+}
+function renderConjugationResults(){
+  const {formId,query,group,courseVerbs,limit,revealed,practice}=conjugationState;
+  if(!selectedConjugation())return;
+  const answerToggle=$('#conjugation-answer-toggle');
+  answerToggle.textContent=revealed?'隱藏答案':'顯示答案';
+  answerToggle.setAttribute('aria-pressed',String(revealed));
+  $$('[data-conjugation-group]').forEach(button=>{
+    const active=button.dataset.conjugationGroup===group;
+    button.classList.toggle('active',active);
+    button.setAttribute('aria-pressed',String(active));
+  });
+  const candidates=query.trim()||Object.hasOwn(basicVerbForms,formId)?courseVerbs:courseVerbs.filter(verb=>verb.forms[formId]);
+  const matches=findCourseVerbs(candidates,query,group);
+  const shown=matches.slice(0,limit);
+  $('#conjugation-summary').textContent=matches.length?`顯示 ${shown.length}／${matches.length} 個動詞`:'沒有相符的動詞';
+  $('#conjugation-list').innerHTML=matches.length
+    ?shown.map(verb=>courseVerbCardHtml(verb,formId,revealed,practice)).join('')
+      + (matches.length>limit?`<button type="button" class="verb-transform-trigger verb-load-more" data-verb-more>再顯示 ${Math.min(conjugationPageSize,matches.length-limit)} 個動詞</button>`:'')
+    :'<div class="empty-state">可用漢字、假名、詞形或詞義搜尋，亦可改選動詞組別。</div>';
 }
 function politeForms(verb){const [kanji,kana]=verb.masu;return {present:[kanji,kana],past:[kanji.replace('ます','ました'),kana.replace('ます','ました')],negative:[kanji.replace('ます','ません'),kana.replace('ます','ません')],negativePast:[kanji.replace('ます','ませんでした'),kana.replace('ます','ませんでした')]};}
 function renderConjugationReference(){
@@ -612,12 +1042,81 @@ function renderQuickReference(root){
   root.innerHTML=`<div class="quick-reference"><div class="quick-intro"><p class="eyebrow">QUICK REFERENCE</p><h2>速查表</h2><p>基本詞形を横断して見る、活用の地図。</p></div>${iTable}${sound}<section class="quick-card exception-card"><b>あります（有）</b><span>ない形 → <strong lang="ja">ない</strong></span><span>なかった形 → <strong lang="ja">なかった</strong></span><small>第17課のない形の特別な扱い。</small></section>${compact('II組 · 一段動詞',eat,major)}<section class="irregular-reference">${compact('III組 · 不規則動詞',come,irregular)}${compact('III組 · 不規則動詞',doVerb,irregular)}</section></div>`;
   $$('[data-quick-verb]').forEach(button=>button.addEventListener('click',()=>{conjugationState.quickVerb=button.dataset.quickVerb;renderQuickReference(root);}));
 }
-$('#conjugation-search').addEventListener('input',event=>{conjugationState.query=event.target.value;renderConjugation();});
-$$('[data-conjugation-group]').forEach(button=>button.addEventListener('click',()=>{conjugationState.group=button.dataset.conjugationGroup;$$('[data-conjugation-group]').forEach(item=>item.classList.toggle('active',item===button));renderConjugation();}));
-$('#conjugation-answer-toggle').addEventListener('click',()=>{conjugationState.revealed=!conjugationState.revealed;renderConjugation();});
+function updateConjugationSearch(event){
+  if(conjugationState.composing||conjugationState.query===event.target.value)return;
+  conjugationState.query=event.target.value;
+  conjugationState.limit=conjugationPageSize;
+  conjugationState.practice=null;
+  renderConjugationResults();
+}
+const verbSearch=$('#conjugation-search');
+verbSearch.addEventListener('input',updateConjugationSearch);
+verbSearch.addEventListener('compositionstart',()=>{conjugationState.composing=true;});
+verbSearch.addEventListener('compositionend',event=>{conjugationState.composing=false;updateConjugationSearch(event);});
+$$('[data-conjugation-group]').forEach(button=>button.addEventListener('click',()=>{
+  conjugationState.group=button.dataset.conjugationGroup;
+  conjugationState.limit=conjugationPageSize;
+  conjugationState.practice=null;
+  renderConjugationResults();
+}));
+$('#conjugation-answer-toggle').addEventListener('click',()=>{conjugationState.revealed=!conjugationState.revealed;renderConjugationResults();});
 $$('[data-conjugation-section]').forEach(button=>button.addEventListener('click',()=>{conjugationState.section=button.dataset.conjugationSection;renderConjugation();}));
+const verbList=$('#conjugation-list');
+verbList.addEventListener('click',event=>{
+  const open=event.target.closest('[data-verb-start]');
+  if(open){
+    const id=open.dataset.verbStart;
+    const closing=conjugationState.practice?.id===id;
+    conjugationState.practice=closing?null:{id,draft:'',checked:false,revealed:false};
+    renderConjugationResults();
+    (closing?verbList.querySelector(`[data-verb-start="${CSS.escape(id)}"]`):$('#verb-transform-input'))?.focus({preventScroll:true});
+    return;
+  }
+  const basic=event.target.closest('[data-verb-basic]');
+  if(basic){
+    changeVerbForm('te',basic.dataset.verbBasic);
+    $('#verb-transform-input')?.focus();
+    return;
+  }
+  const more=event.target.closest('[data-verb-more]');
+  if(more){
+    const firstNew=conjugationState.limit;
+    conjugationState.limit+=conjugationPageSize;
+    renderConjugationResults();
+    verbList.querySelectorAll('[data-course-verb]')[firstNew]?.querySelector('button,a')?.focus();
+    return;
+  }
+  const reveal=event.target.closest('[data-verb-reveal]');
+  const practice=conjugationState.practice;
+  if(!reveal||!practice)return;
+  const verb=conjugationState.courseVerbs.find(entry=>entry.id===practice.id);
+  if(!verb)return;
+  practice.revealed=!practice.revealed;
+  reveal.textContent=practice.revealed?'收起參考':'查看參考';
+  reveal.setAttribute('aria-expanded',String(practice.revealed));
+  const model=$('#verb-transform-model');
+  model.hidden=!practice.revealed;
+  model.innerHTML=practice.revealed?practiceModelHtml(verb,conjugationState.formId):'';
+});
+verbList.addEventListener('input',event=>{
+  if(event.target.id==='verb-transform-input'&&conjugationState.practice){
+    conjugationState.practice.draft=event.target.value;
+    conjugationState.practice.checked=false;
+    $('#verb-transform-feedback').textContent='';
+  }
+});
+verbList.addEventListener('submit',event=>{
+  const practice=conjugationState.practice;
+  if(!practice||event.target.dataset.verbPractice!==practice.id)return;
+  event.preventDefault();
+  const verb=conjugationState.courseVerbs.find(entry=>entry.id===practice.id);
+  if(!verb)return;
+  practice.checked=true;
+  practice.draft=String(new FormData(event.target).get('answer')||'');
+  $('#verb-transform-feedback').innerHTML=practiceFeedbackHtml(verb,conjugationState.formId,practice.draft,true);
+});
 function showToast(message){const toast=$('#toast');toast.textContent=message;toast.classList.add('show');clearTimeout(showToast.timer);showToast.timer=setTimeout(()=>toast.classList.remove('show'),1800);}
-function applyTheme(theme){document.documentElement.dataset.theme=theme;writeStorage('jp-study-theme',theme);const dark=theme==='dark';$('#theme-icon').textContent=dark?'☀':'☾';$('#theme-toggle').setAttribute('aria-label',dark?'切換至日間模式':'切換至夜間模式');document.querySelector('meta[name="theme-color"]').content=dark?'#11161f':'#faf8f4';}
+function applyTheme(theme){document.documentElement.dataset.theme=theme;writeStorage('jp-study-theme',theme);const dark=theme==='dark';$('#theme-icon').textContent=dark?'☀':'☾';$('#theme-toggle').setAttribute('aria-label',dark?'切換至日間模式':'切換至夜間模式');document.querySelector('meta[name="theme-color"]').content=dark?'#181e28':'#f7f3ea';}
 
 $$('.nav-item').forEach(item=>item.addEventListener('click',()=>switchView(item.dataset.view)));
 document.addEventListener('click',event=>{
@@ -628,6 +1127,13 @@ document.addEventListener('click',event=>{
   }else if(sub)switchView(sub.dataset.subView);
 });
 const toolsDialog=$('#tools-dialog');
+let backupScopeReady=localPreview;
+function enableBackupScope(){
+  if(backupScopeReady)return;
+  backupScopeReady=true;
+  window.dispatchEvent(new Event('jp-study-backup-scope-ready'));
+}
+initialiseStudyBackup($('#study-backup'),{getAccount:()=>accountId,isReady:()=>backupScopeReady});
 document.addEventListener('click',event=>{
   if(!event.target.closest?.('#tools-button,[data-intermediate-tools]')||toolsDialog.open)return;
   toolsDialog.showModal();
@@ -640,24 +1146,51 @@ $('#google-login-button').addEventListener('click',async()=>{
   const button=$('#google-login-button');button.disabled=true;
   try{await progressSync?.login();}catch(error){showToast(error.message||'Google 登入失敗，請稍後再試。');}finally{button.disabled=false;}
 });
-$('#sync-now-button').addEventListener('click',async()=>{try{await progressSync?.retry();await progressSync?.flush();}catch(error){showToast('同步失敗，請重試。');}});
+async function retryReviewProgress(localOnly=false){
+  try{await progressSync.retry({localOnly});}catch{showToast(localOnly?'無法儲存閃卡紀錄，請重試。':'同步失敗，請重試。');}
+}
+$('#sync-now-button').addEventListener('click',()=>void retryReviewProgress());
 $('#logout-button').addEventListener('click',async()=>{try{await progressSync?.logout();}catch(error){showToast('尚有未同步進度，請連線後重試。');}});
 $('#deck-type').addEventListener('change',event=>{state.type=event.target.value;writeStorage('jp-study-deck-type',state.type);resetDeck();});
-$('#year-select').addEventListener('change',event=>{state.year=Number(event.target.value);populateLessonSelect(null);resetDeck();});
-$('#lesson-select').addEventListener('change',event=>{state.lesson=Number(event.target.value);writeStorage('jp-study-deck-lesson',String(state.lesson));resetDeck();});
-compactLessonLayout.addEventListener('change',()=>populateLessonSelect(state.lesson));
+$('#year-select').addEventListener('change',event=>{returnReviewScope=null;state.year=Number(event.target.value);populateLessonSelect(null);resetDeck();});
+$('#lesson-select').addEventListener('change',event=>{
+  returnReviewScope=null;state.lesson=Number(event.target.value);
+  writeStorage('jp-study-deck-year',String(state.year));writeStorage('jp-study-deck-lesson',String(state.lesson));resetDeck();
+});
+compactLessonLayout.addEventListener('change',()=>populateLessonSelect(state.lesson,!returnReviewScope));
+$('#review-recent-lesson').addEventListener('click',()=>{
+  if(returnReviewScope){restoreReviewScope();return;}
+  const lesson=mostRecentReviewLesson();
+  if(!lesson)return;
+  const current=state.deck[state.index];
+  returnReviewScope={year:state.year,lesson:state.lesson,filter:state.reviewFilter,currentId:current&&reviewKeyFor(current)};
+  state.year=lesson.schoolYear;
+  state.reviewFilter='all';
+  $('#year-select').value=String(state.year);
+  populateLessonSelect(lesson.lesson,false);
+  resetDeck();
+});
 $('#card-direction').addEventListener('change',event=>{state.direction=event.target.value;writeStorage('jp-study-card-direction',state.direction);resetDeck();});
 $$('[data-order-mode]').forEach(button=>button.addEventListener('click',()=>setOrderMode(button.dataset.orderMode)));
-$('#reset-review-progress').addEventListener('click',()=>{
+$('#reset-review-progress').addEventListener('click',async()=>{
   if(!state.scopeDeck.length)return;
+  const observed=state.reviewProgress;
   if(!window.confirm('重設目前卡組的答對／答錯紀錄？收藏會保留。'))return;
-  state.reviewProgress=resetReviewStatuses(state.reviewProgress,state.scopeDeck);saveReviewProgress(state.scopeDeck.map(reviewKeyFor));
+  const items=state.scopeDeck;
+  const time=new Date().toISOString();
+  if(!await progressSync.update(value=>resetReviewStatuses(value,items,time,observed),items.map(reviewKeyFor)))return;
   applyReviewFilter();state.revealed=false;renderCard();showToast('已重設目前卡組的溫習紀錄。');
 });
 const flashcardSwipe={pointerId:null,startX:0,startY:0,ignoreClick:false};
 const flashcard=$('#flashcard');
+flashcard.addEventListener('toggle',event=>{
+  const example=event.target;
+  if(!state.revealed||!example.matches('details.study-vocabulary-example'))return;
+  if(compactLessonLayout.matches)alignMobileReviewAnswer(flashcard,example);
+  else if(example.open)alignDesktopReviewExample(example);
+},true);
 flashcard.addEventListener('pointerdown',event=>{
-  if(event.pointerType!=='touch'||!event.isPrimary||event.target.closest('button,input,select,a,[data-grammar-hit]'))return;
+  if(event.pointerType!=='touch'||!event.isPrimary||event.target.closest('button,input,select,a,details,[data-grammar-hit]'))return;
   flashcardSwipe.ignoreClick=false;
   flashcardSwipe.pointerId=event.pointerId;
   flashcardSwipe.startX=event.clientX;
@@ -674,16 +1207,26 @@ flashcard.addEventListener('pointerup',event=>{
   else previousQuickCard();
 });
 flashcard.addEventListener('pointercancel',()=>{flashcardSwipe.pointerId=null;});
-flashcard.addEventListener('click',event=>{if(event.target.closest('[data-grammar-hit]'))return;if(flashcardSwipe.ignoreClick){flashcardSwipe.ignoreClick=false;return;}state.revealed?hideAnswer():revealCard();});
+flashcard.addEventListener('click',event=>{if(event.target.closest('a,details,[data-grammar-hit]'))return;if(flashcardSwipe.ignoreClick){flashcardSwipe.ignoreClick=false;return;}state.revealed?hideAnswer():revealCard();});
 $('#flashcard').addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target===flashcard){event.preventDefault();state.revealed?hideAnswer():revealCard();}});
-$('#card-jump').addEventListener('change',event=>{const target=Math.max(1,Math.min(state.deck.length,Number(event.target.value)||1));state.index=target-1;state.revealed=false;renderCard();});
+$('#card-jump').addEventListener('change',event=>{
+  const number=event.target.valueAsNumber;
+  if(!Number.isInteger(number)||!state.deck.length)return;
+  const target=Math.max(1,Math.min(state.deck.length,number));
+  state.index=target-1;state.revealed=false;renderCard();
+});
 function updateLibrarySearch(event){
-  if(event.isComposing||state.library.query===event.target.value)return;
+  if(libraryComposing||event.isComposing||state.library.query===event.target.value)return;
   state.library.query=event.target.value;
   updateLibraryFilterControls();saveLibraryFilters();renderLibrary();
 }
 $('#search-input').addEventListener('input',updateLibrarySearch);
-$('#search-input').addEventListener('compositionend',updateLibrarySearch);
+$('#search-input').addEventListener('compositionstart',()=>{libraryComposing=true;});
+$('#search-input').addEventListener('compositionend',event=>{
+  libraryComposing=false;
+  if(state.library.query===event.target.value)refreshLibraryResults();
+  else updateLibrarySearch(event);
+});
 $$('.library-filter').forEach(root=>{
   const trigger=root.querySelector('.filter-trigger'),menu=root.querySelector('.filter-menu'),key=root.dataset.libraryFilter;
   trigger.addEventListener('click',()=>{const opening=menu.hidden;closeFilterMenus(root);menu.hidden=!opening;trigger.setAttribute('aria-expanded',String(opening));if(opening)menu.querySelector('input,button')?.focus();});
@@ -695,13 +1238,23 @@ document.addEventListener('click',event=>{if(!event.target.closest('.library-fil
 
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.querySelector('dialog[open]')){const open=$('.library-filter .filter-menu:not([hidden])');if(open){const root=open.closest('.library-filter');closeFilterMenus();root.querySelector('.filter-trigger').focus();}}});
 document.addEventListener('keydown',event=>{
-  if(state.view!=='review'||event.defaultPrevented||event.target.closest?.('[data-grammar-hit]')||event.ctrlKey||event.metaKey||event.altKey||event.repeat||document.querySelector('dialog[open]')||!$('#install-modal').hidden||document.activeElement.isContentEditable||/INPUT|SELECT|TEXTAREA|BUTTON|A/.test(document.activeElement.tagName))return;
+  if(state.view!=='review'||event.defaultPrevented||event.target.closest?.('[data-grammar-hit]')||event.ctrlKey||event.metaKey||event.altKey||event.repeat||document.querySelector('dialog[open]')||!$('#install-modal').hidden||document.activeElement.isContentEditable||document.activeElement.matches('input,select,textarea,button,a,summary'))return;
   if(event.key==='ArrowRight'){event.preventDefault();nextQuickCard();return;}
   if(event.key==='ArrowLeft'){event.preventDefault();previousQuickCard();return;}
   if(event.key.toLowerCase()==='x'){event.preventDefault();markCurrentCard('incorrect');return;}
   if(event.key.toLowerCase()==='c'){event.preventDefault();markCurrentCard('correct');return;}
   if(event.key.toLowerCase()==='s'){event.preventDefault();toggleCurrentBookmark();return;}
   if(event.code==='Space'){event.preventDefault();state.revealed?hideAnswer():revealCard();}
+});
+const reviewActivity=$('#today-flashcards');
+document.addEventListener('click',event=>{
+  if(reviewActivity.open&&!reviewActivity.contains(event.target))reviewActivity.open=false;
+});
+reviewActivity.addEventListener('keydown',event=>{
+  if(event.key!=='Escape'||!reviewActivity.open)return;
+  event.preventDefault();
+  reviewActivity.open=false;
+  reviewActivity.querySelector('summary').focus();
 });
 // Mobile controls share the same review state; draft selections never mutate a session.
 const deckDialog=$('#deck-dialog'),studyDialog=$('#study-dialog');
@@ -713,22 +1266,28 @@ function draftLessons(preferred){
 }
 $('#edit-deck').addEventListener('click',()=>{
   $('#deck-draft').innerHTML=[['year','學年','#year-select'],['lesson','課堂','#lesson-select'],['type','內容','#deck-type'],['direction','卡片方向','#card-direction']].map(([key,label,source])=>`<label for="draft-${key}">${label}<select id="draft-${key}">${$(source).innerHTML}</select></label>`).join('');
+  $('#deck-draft').insertAdjacentHTML('beforeend','<label for="draft-order">卡片次序<select id="draft-order"><option value="sequential">循序模式</option><option value="random">隨機模式</option></select></label>');
   $('#draft-year').value=String(state.year);draftLessons(state.lesson);
   $('#draft-type').value=state.type;$('#draft-direction').value=state.direction;
+  $('#draft-order').value=state.orderMode;
   $('#draft-year').addEventListener('change',()=>draftLessons(null));
   deckDialog.returnValue='cancel';deckDialog.showModal();
 });
 deckDialog.addEventListener('close',()=>{
   if(deckDialog.returnValue!=='apply')return;
-  state.year=Number($('#draft-year').value);state.lesson=Number($('#draft-lesson').value);
+  const year=Number($('#draft-year').value),lesson=Number($('#draft-lesson').value);
+  if(year!==state.year||lesson!==state.lesson)returnReviewScope=null;
+  state.year=year;state.lesson=lesson;
   state.type=$('#draft-type').value;state.direction=$('#draft-direction').value;
-  $('#year-select').value=String(state.year);populateLessonSelect(state.lesson);
+  $('#year-select').value=String(state.year);populateLessonSelect(state.lesson,!returnReviewScope);
   $('#deck-type').value=state.type;$('#card-direction').value=state.direction;
   writeStorage('jp-study-deck-type',state.type);writeStorage('jp-study-card-direction',state.direction);
+  state.orderMode=$('#draft-order').value;writeStorage('jp-study-card-order-mode',state.orderMode);
   resetDeck();
 });
 function openStudyDetails(item){
-  $('#study-dialog-content').innerHTML=`<h3 lang="ja">${escapeHtml(japaneseFor(item))}</h3>${item.kana?`<p lang="ja">${escapeHtml(item.kana)}</p>`:''}${item.meaningZh?`<p>${escapeHtml(item.meaningZh)}</p>`:''}${item.explanationZh?`<p>${escapeHtml(item.explanationZh)}</p>`:''}${studyDetailsHtml(item)}`;
+  const meaning=sourceMeaning(item);
+  $('#study-dialog-content').innerHTML=`<h3 lang="ja">${escapeHtml(japaneseFor(item))}</h3>${sourceReading(item)?`<p lang="ja">${escapeHtml(sourceReading(item))}</p>`:''}${meaning?`<p>${escapeHtml(meaning)}</p>`:''}${item.explanationZh?`<p>${escapeHtml(item.explanationZh)}</p>`:''}${studyDetailsHtml(item,{additionalExampleHtml:studyVocabularyExampleHtml(item)})}`;
   const details=$('#study-dialog-content .library-details');if(details)details.open=true;
   studyDialog.showModal();studyDialog.scrollTop=0;
   updatePracticeGrammar($('#study-dialog-content'),lessonKey(item),'[lang="ja"]',{sourceId:item.id});
@@ -775,17 +1334,49 @@ const mobileBarObserver=new ResizeObserver(entries=>{
 mobileBarObserver.observe($('.primary-nav'));mobileBarObserver.observe($('#answer-actions'));
 
 
-if(!localPreview)progressSync=createProgressSync({
-  getProgress:()=>state.reviewProgress,
+progressSync=createProgressSync({
   setProgress:setSyncedProgress,
-  onStatus:status=>renderAccount(progressSync?.user,status),
-  onUser:user=>renderAccount(user,user?{state:'syncing',message:'正在讀取雲端進度…'}:undefined),
+  onStatus:status=>{
+    renderAccount(progressSync?.user,status);
+    if(status.state==='unavailable')enableBackupScope();
+  },
+  onUser:enableBackupScope,
   onMigration:requestMigration,
-  onError:error=>console.warn('Progress sync:',error)
+  onError:error=>console.warn('Progress sync:',error),
+  onStorageError:()=>showToast('無法保存本機紀錄，請檢查瀏覽器儲存空間或私隱設定。')
 });
-window.addEventListener('online',async()=>{try{await progressSync?.retry();await progressSync?.flush();}catch(error){console.warn('Progress sync:',error);}});
+window.addEventListener('storage',event=>{
+  progressSync.refresh(event.key);
+  if([todayStorageKey(accountId),todayGradesKey(accountId),null].includes(event.key))updateToday();
+  if(event.key===dailyStorageKey(accountId)||event.key===contrastStorageKey(accountId)||event.key===null)updateReviewQueue();
+});
+window.addEventListener('jp-study-account-changed',updateReviewQueue);
+window.addEventListener('jp-study-daily-materials-ready',updateReviewQueue);
+window.addEventListener('jp-study-daily-overview-changed',({detail})=>{
+  if(state.view==='review'&&detail?.account===(accountId||null))updateReviewQueue();
+});
+window.addEventListener('pageshow',()=>{if(state.view==='review')updateReviewQueue();});
+window.addEventListener('focus',()=>{if(state.view==='review')updateReviewQueue();});
+window.addEventListener('jp-study-daily-queue-changed',({detail})=>{
+  if(detail?.account===(accountId||null))updateReviewQueue();
+});
+window.addEventListener('online',async()=>{try{await progressSync.retry({localOnly:localPreview,automatic:true});}catch(error){console.warn('Progress sync:',error);}});
+function refreshForegroundProgress(){
+  if(document.visibilityState!=='visible')return;
+  updateToday();
+  if(!localPreview)progressSync.foreground();
+}
+window.addEventListener('pageshow',refreshForegroundProgress);
+window.addEventListener('focus',refreshForegroundProgress);
+document.addEventListener('visibilitychange',refreshForegroundProgress);
+$('#guest-progress-recover').addEventListener('click',async()=>{
+  try{await progressSync.recoverGuest();}
+  catch{showToast('無法修復本機紀錄，請檢查瀏覽器儲存空間後重試。');}
+});
 const intermediateReader=prepareIntermediateReader(localPreview,()=>accountId,localPreview?null:{
   load:(uid,pageId)=>progressSync.readLessonPage(uid,pageId),
   signIn:()=>progressSync.login()
 });
-renderAccount();applyTheme(document.documentElement.dataset.theme||'light');updateToday();initialisePwa();initialiseInstallApp();if(localPreview){$('#google-login-button').disabled=true;$('#account-guest-state p').textContent='本機預覽：帳戶同步已停用';}else progressSync.initialise();loadData();
+renderAccount();applyTheme(document.documentElement.dataset.theme||'light');updateToday();initialisePwa();initialiseInstallApp();if(localPreview){$('#google-login-button').disabled=true;$('#account-guest-state p').textContent='本機預覽：帳戶同步已停用';void progressSync.prepareLocal().catch(error=>console.warn('Progress storage:',error));}else progressSync.initialise();
+if(parseCourseRoute(location.hash).view==='review')void switchView('review',{route:false});
+loadData();

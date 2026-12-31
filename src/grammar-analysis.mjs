@@ -2,6 +2,7 @@ import { intermediateRules } from './grammar-analysis-intermediate.mjs';
 import { foundationRules } from './grammar-analysis-foundations.mjs';
 import { grammarTokens, sentenceNotes, applySentenceFocus, beginnerNotes, isBeginner, hasGrammarNotes } from './grammar-context.mjs';
 import { wordUsageNote } from './grammar-word-usage.mjs';
+import { clarifiedSourceExample, sourceClarificationLabel, sourceExampleClarification, sourcePattern, sourcePatternClarification } from './source-clarifications.mjs';
 
 const recordsById = new Map();
 const rules = [...intermediateRules, ...foundationRules].map(row => {
@@ -30,10 +31,12 @@ export function grammarReferenceDetails(sourceId) {
   const rule = rulesById.get(sourceId);
   const school = grammarReference(sourceId);
   if (!rule && !school) return null;
-  const firstExample = school?.examples?.find(example => example.ja && example.zh);
+  const originalExample = school?.examples?.find(example => example.ja && example.zh);
+  const firstExample = clarifiedSourceExample(school, originalExample);
+  const clarified = sourcePatternClarification(school) || (!rule && sourceExampleClarification(school, originalExample));
   return {
     sourceId,
-    pattern: school?.pattern ?? rule?.usage ?? '',
+    pattern: sourcePattern(school) ?? rule?.usage ?? '',
     meaning: rule?.meaning ?? school?.meaningZh ?? '',
     usage: rule?.usage ?? school?.meaningZh ?? '',
     exampleJa: rule?.exampleJa ?? firstExample?.ja ?? '',
@@ -41,7 +44,7 @@ export function grammarReferenceDetails(sourceId) {
     comparison: rule?.comparison ?? '',
     mistake: rule?.mistake ?? '',
     schoolMeaning: school?.meaningZh ?? '',
-    sourceLabel: rule ? 'AI 補充說明' : '學校筆記'
+    sourceLabel: clarified ? sourceClarificationLabel : rule ? 'AI 補充說明' : '學校筆記'
   };
 }
 

@@ -73,6 +73,8 @@ async function checkNoteColours() {
           termMatches:terms.every(el=>getComputedStyle(el).color === style.color),
           links:links.map(el => getComputedStyle(el).color),
           line:style.textDecorationStyle, outline:style.boxShadow,
+          readerHit:Boolean(hit.closest('.reader-body')),
+          decorationMatches:style.textDecorationColor===style.color,
           tint:channels(style.backgroundColor).map(n=>Math.round(n*255)),
           alternate:hit.dataset.grammarHit === 'alternate',
           minimum:Math.min(contrast(style.color,style.backgroundColor),
@@ -81,7 +83,8 @@ async function checkNoteColours() {
       },theme);
       assert.deepEqual(new Set(result.colours),new Set([blue,alternate]));
       assert.ok(result.termMatches && result.links.every(colour=>colour===blue));
-      assert.equal(result.line,'dotted');
+      assert.equal(result.line,result.readerHit?'solid':'dotted');
+      assert.ok(result.decorationMatches);
       assert.ok(result.outline.includes(result.alternate ? alternate : blue));
       const tints = theme === 'light' ? [[218,225,233],[238,221,224]] : [[51,64,82],[48,69,72]];
       assert.deepEqual(result.tint,tints[Number(result.alternate)]);
@@ -92,11 +95,42 @@ async function checkNoteColours() {
   }
 }
 
+async function checkReaderCue(hit) {
+  const styles = () => hit.evaluate(node => {
+    const style = getComputedStyle(node);
+    const canvas = document.createElement('canvas').getContext('2d');
+    canvas.fillStyle = style.textDecorationColor;
+    canvas.fillRect(0,0,1,1);
+    return { line: style.textDecorationStyle, alpha: canvas.getImageData(0,0,1,1).data[3] / 255,
+      matches: style.textDecorationColor === style.color,
+      focusVisible: node.matches(':focus-visible'), outline: style.outlineStyle };
+  });
+  await page.mouse.move(0,0);
+  const inactive = await styles();
+  assert.equal(inactive.line,'dotted');
+  assert.ok(inactive.alpha >= .4 && inactive.alpha <= .5,'the default underline is subdued');
+  if (await page.evaluate(() => matchMedia('(hover: hover)').matches)) {
+    await hit.hover();
+    const hovered = await styles();
+    assert.equal(hovered.line,'solid');
+    assert.ok(hovered.matches);
+  }
+  await page.mouse.move(0,0);
+  await page.keyboard.press('Tab');
+  await hit.evaluate(node => node.focus({preventScroll:true}));
+  const focused = await styles();
+  assert.ok(focused.focusVisible && focused.matches);
+  assert.equal(focused.line,'solid');
+  assert.equal(focused.outline,'solid');
+}
+
 async function openAndClose(hit) {
   await hit.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+  if (await hit.evaluate(node => Boolean(node.closest('.reader-body')))) await checkReaderCue(hit);
   const before = await page.evaluate(() => scrollY);
   await hit.click();
   await dialog.waitFor({state:'visible'});
+  await page.mouse.move(0,0);
   // Late school data must not close an explanation while it is being read.
   await page.evaluate(() => document.dispatchEvent(new Event('grammar-records-ready')));
   assert.ok(await dialog.isVisible());
@@ -126,14 +160,29 @@ async function checkReader(key, year4) {
   const before = await snapshot(root);
   const line = root.locator('.reader-sentence[role="button"]').first();
   await line.waitFor();
+  await page.mouse.move(0, 0);
+  assert.equal(await line.evaluate(node => getComputedStyle(node).textDecorationLine), 'none');
+  await root.getByText('點擊句子播放該句。', {exact:true}).waitFor();
+  await line.hover();
+  assert.equal(await line.evaluate(node => getComputedStyle(node).textDecorationStyle), 'solid');
+  assert.equal(await line.evaluate(node => getComputedStyle(node).textDecorationLine), 'underline');
+  await page.mouse.move(0, 0);
+  await line.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  assert.ok(await line.evaluate(node => node === document.activeElement
+    && node.matches(':focus-visible') && getComputedStyle(node).outlineStyle === 'solid'));
   if (year4) {
     await line.click();
     await waitPressed(line,true);
+    await page.mouse.move(0, 0);
+    assert.notEqual(await line.evaluate(node => getComputedStyle(node).boxShadow), 'none');
   }
   await grammar.click();
   await waitPressed(grammar,true);
   await waitPressed(sentence,false);
   assert.equal(await root.locator('.reader-sentence[role="button"]').count(),0);
+  assert.equal(await root.getByText('點擊句子播放該句。', {exact:true}).isVisible(), false);
   const hits = root.locator('.reader-body [data-grammar-hit]');
   await hits.first().waitFor();
   assert.deepEqual(await snapshot(root),before);

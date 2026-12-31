@@ -3,7 +3,8 @@ import { showRecordingError } from './recording-status.mjs';
 import { courseUrl, lessonUrl, MODULES } from './course-catalog.mjs';
 import { hiraganaReading } from './lesson-reader.mjs';
 import { renderReadingPractice } from './reading-practice.mjs';
-import { escapeHtml as html } from './study-content.mjs';
+import { readingDisplay } from './reading-corrections.mjs';
+import { escapeHtml as html, studyCorrectionHtml } from './study-content.mjs';
 import { dialogueNav, bindY13Header, isIntermediateBook, isY13Lesson, lessonNeighbourSubtitle, renderY13Header } from './y13-study.mjs';
 
 const TEXT_SIZE_KEY = 'jp-study-intermediate-reader-text-size-v1';
@@ -223,6 +224,7 @@ function toPracticeModel(data) {
 export function renderUnifiedReading(host, {
   lesson,
   catalog,
+  extension = false,
   previousLesson,
   nextLesson,
   assetUrl,
@@ -246,8 +248,8 @@ export function renderUnifiedReading(host, {
     ? null
     : previousLesson;
   const readingNext = nextLesson;
-  const ttrwAudio = Y3_TTRW_READING_AUDIO[lesson.key] || null;
-  const localAudioId = isIntermediate ? lesson.local?.reading?.audioId || lesson.local?.listening?.audioId : null;
+  const ttrwAudio = extension ? null : Y3_TTRW_READING_AUDIO[lesson.key] || null;
+  const localAudioId = !extension && isIntermediate ? lesson.local?.reading?.audioId || lesson.local?.listening?.audioId : null;
   const audioUrl = localAudioId ? assetUrl(localAudioId) : ttrwAudio?.url;
   const audioLabel = ttrwAudio?.label
     || (localAudioId ? '課本原聲 · 點擊段落或播放全文' : '');
@@ -271,8 +273,8 @@ export function renderUnifiedReading(host, {
   const peekedBlocks = new Set();
 
   const useY13Header = isY13Lesson(lesson);
-  const pdfUrl = lesson.local?.reading?.assetId ? assetUrl(lesson.local.reading.assetId) : '';
-  const guideUrl = lesson.local?.guide?.assetId ? assetUrl(lesson.local.guide.assetId) : '';
+  const pdfUrl = !extension && lesson.local?.reading?.assetId ? assetUrl(lesson.local.reading.assetId) : '';
+  const guideUrl = !extension && lesson.local?.guide?.assetId ? assetUrl(lesson.local.guide.assetId) : '';
   const neighbourLink = (other, label) => other
     ? `<a href="${lessonUrl(other.key, 'reading')}">${label}<small>${html(lessonNeighbourSubtitle(other, lesson))}</small></a>`
     : '';
@@ -349,6 +351,7 @@ export function renderUnifiedReading(host, {
         <button type="button" data-reader-grammar aria-pressed="false" disabled>文法註釋</button>
       </div>
       <p class="intermediate-reader-status" data-audio-loading role="status">正在載入課文…</p>
+      <p class="reader-sentence-hint">點擊句子播放該句。</p>
       <article id="unified-reading-text" class="reader-body" lang="ja" hidden></article>
       <div class="intermediate-next-cta" data-reader-next-cta hidden>
         <p>讀完課文了嗎？試試課後理解練習鞏固記憶。</p>
@@ -548,7 +551,7 @@ export function renderUnifiedReading(host, {
       const badge = CIRCLED[p.index] || `第 ${p.index + 1} 段`;
       const showZh = showTranslation !== peekedBlocks.has(p.id);
       const paraActive = activeSegment?.kind === 'paragraph' && activeSegment.index === p.index;
-      return `<div class="reader-block" data-block-id="${html(p.id)}">
+      return `<div class="reader-block" data-block-id="${html(p.id)}"${extension ? ' tabindex="-1"' : ''}>
         <div class="reader-block-head">
           <span class="reader-block-badge">${html(badge)}${p.speaker ? ` · ${html(p.speaker)}` : ''}</span>
           <div class="reader-block-actions">
@@ -901,9 +904,9 @@ export function renderUnifiedReading(host, {
   syncThemeButton();
 
   // Load reading data
-  (async () => {
+  const ready = (async () => {
     try {
-      const localReading = isIntermediate ? lesson.local?.reading : null;
+      const localReading = !extension && isIntermediate ? lesson.local?.reading : null;
       const verifiedPage = Array.isArray(localReading?.pages)
         ? localReading.pages.find(p => p.readerId)
         : null;
@@ -949,6 +952,7 @@ export function renderUnifiedReading(host, {
         return;
       }
       practiceModel = toPracticeModel(readingData);
+      if (readingData.sourceType === 'practice') readingData = readingDisplay(readingData);
       const qCount = readingData.questions.length;
       const mobilePracticeBtn = modeButtons.find(b => b.dataset.readerMode === 'practice');
       if (mobilePracticeBtn && qCount) mobilePracticeBtn.textContent = `✏️ 課後練習 (${qCount})`;
@@ -956,10 +960,12 @@ export function renderUnifiedReading(host, {
       if (asidePracticeTab && qCount) asidePracticeTab.textContent = `課後練習 (${qCount})`;
 
       const practice = readingData.sourceType === 'practice';
-      find('[data-reading-origin]').textContent = practice ? 'App 原創延伸閱讀' : '課本原文';
+      find('[data-reading-origin]').textContent = practice
+        ? `App 原創延伸閱讀${readingData.correction ? ' · 已校訂' : ''}` : '課本原文';
       if (practice) {
         modeButtons.find(button => button.dataset.readerMode === 'original').textContent = '📖 短文';
         sourceNoteEl.textContent = `App 原創延伸閱讀，按${lesson.book}第 ${lesson.lesson} 課的詞彙和文法編寫。${isIntermediate ? '' : '可切換至「原創聆聽」使用合成朗讀。'}`;
+        if (readingData.correction) sourceNoteEl.insertAdjacentHTML('afterend', studyCorrectionHtml(readingData.correction));
       } else if (readingData.printedPage) {
         sourceNoteEl.textContent = `大家的日本語 ${lesson.book}，第 ${lesson.lesson} 課，印刷第 ${readingData.printedPage} 頁。${ttrwAudio ? '課本原聲由天天日文提供。' : ''}`;
       }
@@ -989,6 +995,7 @@ export function renderUnifiedReading(host, {
 
   return {
     focusTarget: titleEl,
+    ready,
     dispose() {
       lifecycle.abort();
       clearSegmentTimer();

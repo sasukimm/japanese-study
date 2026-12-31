@@ -5,14 +5,14 @@
 
 html[data-intermediate-first-paint] body {
   margin: 0;
-  background: #faf8f4;
-  color: #1f2937;
+  background: #f7f3ea;
+  color: #242c3d;
   font-family: system-ui, sans-serif;
 }
 
 html[data-intermediate-first-paint][data-theme="dark"] body {
-  background: #11161f;
-  color: #f1f5f9;
+  background: #181e28;
+  color: #f2ede3;
   color-scheme: dark;
 }
 
@@ -156,6 +156,36 @@ html[data-intermediate-first-paint] #intermediate-reader-entry[data-jpy5-pilot="
 @media (max-width: 680px) {
   html[data-intermediate-first-paint] #intermediate-reader-entry[data-jpy5-pilot="true"] .jpy5-current-title {
     display: none;
+  }
+}
+
+@media (max-width: 540px) and (max-height: 720px), (max-width: 959px) and (max-height: 480px) and (orientation: landscape) {
+  html[data-intermediate-first-paint] #intermediate-reader-entry[data-jpy5-pilot="true"] .jpy5-study-top { min-height: 46px; }
+  html[data-intermediate-first-paint] #intermediate-reader-entry[data-jpy5-pilot="true"] .jpy5-secondary-nav { margin-top: 5px; }
+  html[data-intermediate-first-paint] #intermediate-reader-entry[data-jpy5-pilot="true"] .jpy5-article-heading { padding: 8px 0 7px; }
+  html[data-intermediate-first-paint] #intermediate-reader-entry[data-jpy5-pilot="true"] .jpy5-article-heading h1 {
+    margin: 0 auto 5px;
+    font-size: clamp(1.5rem, 6vw, 1.85rem);
+    line-height: 1.22;
+  }
+  html[data-intermediate-first-paint] #intermediate-reader-entry[data-jpy5-pilot="true"] .jpy5-aids {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  html[data-intermediate-first-paint] #intermediate-reader-entry .audio-dock-bar { display: none; }
+}
+
+@media (max-width: 959px) and (max-height: 480px) and (orientation: landscape) {
+  html[data-intermediate-first-paint] #intermediate-reader-entry[data-jpy5-pilot="true"] .jpy5-study-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+  }
+  html[data-intermediate-first-paint] #intermediate-reader-entry[data-jpy5-pilot="true"] .jpy5-article-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
 }
 

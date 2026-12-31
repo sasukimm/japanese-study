@@ -205,10 +205,30 @@ try{
   await navButton('review').click();
   await page.evaluate(()=>window.scrollTo(0,0));
   await page.locator('#theme-toggle').click();
+  const reviewCard=page.locator('#flashcard');
+  const reviewActions=page.locator('#answer-actions');
+  const gradeJump=reviewCard.getByRole('button',{name:'跳至評分'});
+  const reachable=(position)=>reviewActions.evaluate((row,position)=>{
+    const navTop=document.querySelector('.primary-nav').getBoundingClientRect().top;
+    return getComputedStyle(row).position===position&&[...row.querySelectorAll('button')].every(button=>{
+      const {left,right,top,bottom,width,height}=button.getBoundingClientRect();
+      return width>=44&&height>=44&&left>=0&&right<=innerWidth&&top>=0&&bottom<=navTop+1
+        &&button.contains(document.elementFromPoint(left+width/2,top+height/2));
+    });
+  },position);
+  if(await reviewCard.evaluate(card=>card.classList.contains('is-flipped')))await reviewCard.press('Enter');
   for(const width of [320,390,430,768]){
     await page.setViewportSize({width,height:844});
+    assert.equal(await reviewActions.locator('button').count(),5);
+    assert.ok(await reachable('fixed'),`question-side controls are fixed and hittable at ${width}px`);
+    await reviewCard.press('Enter');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`long grammar fits ${width}`);
-    assert.ok(await page.locator('#next-button').evaluate(node=>{const b=node.getBoundingClientRect();return b.height>=44&&b.width>=44&&b.bottom<=innerHeight;}),'fixed actions are reachable');
+    if(await gradeJump.isVisible()){
+      await gradeJump.click();
+      assert.equal(await page.locator('#mark-incorrect-button').evaluate(node=>node===document.activeElement),true);
+    }else await page.locator('#next-button').click({trial:true});
+    assert.ok(await reachable('static'),`answer-side controls are inline and hittable at ${width}px`);
+    if(width!==768)await reviewCard.press('Enter');
   }
   await page.setViewportSize({width:390,height:844});
   await page.evaluate(()=>document.documentElement.style.fontSize='200%');
@@ -257,7 +277,10 @@ try{
   await page.waitForFunction(()=>document.querySelector('#offline-status').dataset.state==='offline');
   await openView('conjugation');
   await page.waitForSelector('[data-conjugation-form]');
-  assert.equal(await page.locator('[data-conjugation-form]').count(),12,'all conjugation references load offline');
+  assert.equal(await page.locator('[data-conjugation-form]').count(),13,'all conjugation references and the basic ます form load offline');
+  await page.locator('#conjugation-search').fill('はいって');
+  await page.locator('[data-course-verb="y1-l14-v004"]').waitFor();
+  await page.locator('#conjugation-search').blur();
   await page.setViewportSize({width:390,height:844});
   await navButton('review').click();
   await page.locator('#edit-deck').click();
@@ -275,10 +298,11 @@ try{
   await blockedPage.goto(`http://127.0.0.1:${server.address().port}/#/review`);
   await blockedPage.waitForFunction(()=>document.querySelector('#year-select').options.length>0);
   await blockedPage.locator('#mark-correct-button').click();
+  await blockedPage.waitForFunction(()=>document.querySelector('#mark-correct-button').getAttribute('aria-pressed')==='true');
   assert.equal(await blockedPage.locator('#mark-correct-button').getAttribute('aria-pressed'),'true','storage restrictions do not disable review');
   assert.ok((await blockedPage.locator('#toast').textContent()).includes('無法保存'),'unsaved progress is disclosed');
   await blocked.close();
   assert.deepEqual(errors,[],'all views and startup run without uncaught errors');
   await context.close();
-  console.log('App browser tests passed: 62 lessons, review, library pagination/content, 12 conjugation forms, nine viewport sizes, keyboard access to tools at 200% text, mobile settings/navigation/details, reverse prompts, corrupt storage, and offline reload.');
+  console.log('App browser tests passed: 62 lessons, review, library pagination/content, 13 conjugation forms, nine viewport sizes, keyboard access to tools at 200% text, mobile settings/navigation/details, reverse prompts, corrupt storage, and offline reload.');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

@@ -6,6 +6,21 @@ Personal Japanese revision archive based on **大家的日本語 (Minna no Nihon
 
 ## Year 1–4 course app
 
+### Rediscover · 本機開發版
+
+在專案根目錄執行 `node scripts/serve-local.mjs --port 18765`，然後開啟[日本語溫習室](http://127.0.0.1:18765/#/courses)。本機預覽停用正式登入和同步。請保留目前的網站資料，尤其是只存在這部裝置的練習紀錄。
+
+* **每日練習** 從六題開始。先自己想，再看課堂例句或參考說法。中途離開可以續做，答錯的項目會再出現。完成後可按學年選做 4、6 或 12 題。
+* **四題抽查** 可按學年抽查生字或文法，亦可選 8 或 12 題。想從第四年開始，選「中級文法抽查」。可從小結重練抽查錯題，或用另一項技能再試生字。結果只反映這次抽查的表現。
+* **[中級聽讀口說](http://127.0.0.1:18765/#/courses?challenge=intermediate)** 從一段原聲會話開始，讀一篇有新資訊的短文，再用日語向朋友或課長交代安排。聽解、推論和口說分開核對。可以補聽或隔日換情境再試。
+* **跨年搜尋** 可試「たら」「聽講」「食べられなかった」或「地図」。把想再練的生字或文法排入往後練習。在句型辨析中先說出自己的想法，再看選項、比較用法，最後換一個情境試講。
+* **練習記錄** 可查看各學年累計練過的教材、近七日重溫和隔日回想情況，亦可移除自己排入的項目。每日練習、五題補弱和辨析重練紀錄按訪客及帳戶分開，保存在目前瀏覽器。已登入時可以同步閃卡評分和書籤。
+* **重聽與情境口說** 中級 12 課的聽力活動可從首頁重聽答錯的題目。第四年的情境口說還可以練習如何接話、確認細節，再把共識告訴另一個人。可口答或打字，對照示例和原會話自行檢查。
+* **詞形** 從 153 個課程動詞練習ます形、辭書形、ない形、て形和た形。試搜「きる」比較「切る」與「着る」的變化，或用 16 個動詞練使役受身形，再從例子回到課堂。
+* **換機備份** 在「工具」中下載目前訪客或帳戶的本機練習紀錄。在新裝置選擇相同身份，預覽後才確認還原。JSON 未經加密，請私下保存。備份範圍和限制見下方說明。
+
+詳見[設計依據、儲存範圍與回歸測試](docs/rediscover.md)。
+
 The course directory contains 62 lessons in the order defined by [the course map](data/course-map.json). Open any lesson to reach vocabulary, grammar, reading, listening, and exercises. The five-question practice draws from all four years or a selected lesson. Answers show a Traditional Chinese explanation, a translated Japanese sentence from the school material, and a link to the relevant item in the lesson. The 3,896 AI-assisted practice questions have been checked against their source items. See the [lesson-by-lesson review](docs/course-review.md) for coverage, corrections and remaining limits.
 
 The directory shows four year cards and opens one year at a time. Use **跨年搜尋** to search the existing Library, then **回原課** to jump to the source item. Browser Back restores the search and the selected result. Previous and next lesson links follow school order and keep the current module. **繼續上次** returns to a recently opened lesson and its saved reading position. Each browser keeps up to five recent lessons per guest or signed-in account.
@@ -158,15 +173,15 @@ Flashcard answer status, bookmarks, and review progress remain in browser-local 
 
 ## Optional account sync
 
-Google login is optional for the public study content. The local source of truth for flashcards is `jp-study-flashcard-review-progress`. After login, progress is still saved locally first and batched to Firestore when a connection is available. Each card is stored separately at `users/{uid}/progress/{encoded-card-id}` with `schemaVersion`, `cardId`, `status`, `bookmarked`, `lastReviewed`, and a server-confirmed `updatedAt` timestamp. Reading practice on this device uses separate storage keys.
+Google login is optional for the public study content. Guest flashcards use `jp-study-guest-review-progress` and retain a compatibility copy in `jp-study-flashcard-review-progress`. Signed-in progress uses `jp-study-sync-account-{uid}`. Each card is saved locally first and reconciled in a Firestore transaction at `users/{uid}/progress/{encoded-card-id}`. The existing schema supports optional `statusUpdatedAt` and `bookmarkUpdatedAt` field timestamps in addition to `schemaVersion`, `cardId`, `status`, `bookmarked`, `lastReviewed` and a server-confirmed `updatedAt`. Reading practice on this device uses separate storage keys.
 
-On a first sign-in with existing local progress, the app creates an account-scoped local backup and asks whether to merge, use cloud progress, or retain local progress for now. Merge retains cards unique to either side, retains bookmarks from both, and uses the newest trustworthy `lastReviewed` for conflicting answer states. Ties or missing timestamps are disclosed before confirmation and keep the local state. Logging out restores the pre-login guest snapshot; cloud progress and pending writes are never shown to the next account.
+On a first sign-in with existing local progress, the app creates an account-scoped local backup and asks whether to merge, use cloud progress, or retain local progress for now. Merge retains cards unique to either side, retains bookmarks from both and uses the latest trustworthy answer timestamp. Ties or missing timestamps are disclosed before confirmation and keep the local state. Logging out restores the guest scope, including changes from other tabs.
 
-Pending writes and progress snapshots are saved separately for each account and restored after reopening the app. Normal sync uses the newest complete card record, including explicit resets and bookmark removals; additive bookmark merging applies to the initial migration choice. Sync checks cloud progress at login, on reconnection, and with **立即同步**. It does not subscribe to live changes from another device.
+Normal sync reconciles grades and bookmarks separately, including explicit resets and bookmark removals. Additive bookmark merging applies to the initial migration choice. Sync checks cloud progress at login, on reconnection and with **立即同步**. It does not subscribe to live changes from another device. Persisted pending writes survive a reload. If local storage itself fails, keep the tab open and retry before reloading to save the in-memory changes.
 
 ## Browsing and review checks
 
-**課程 / 補弱 / 溫習 / 資料庫 / 詞形** use one navigation. It sits at the bottom on screens up to 780px and on the left at wider sizes. Open review settings using **更改**. Changes take effect after **套用**. Cancel and Escape preserve the current card. Content type and card direction are remembered locally alongside the selected year and lesson. The flashcard, Library, and conjugation views retain their scroll positions during navigation.
+**課程 / 溫習 / 查閱** share one navigation. It sits at the bottom on screens up to 780px and on the left at wider sizes. Open **溫習** for cards and **五題補弱**, or **查閱** for the library, grammar lookup and conjugation. On phones open **卡組設定** and confirm with **套用**. Cancel and Escape preserve the current card. Content type and card direction are remembered locally alongside the selected year and lesson. The flashcard, Library, and conjugation views retain their scroll positions during navigation.
 
 Review actions remain above the bottom navigation and reserve space according to their rendered height, including enlarged text. They hide while editing an input or using a dialog. Long grammar explanations scroll with the page; **查看完整教材** opens all available notes, examples, tables, source text, and separately labelled AI supplements. Library filter chips can be removed individually. On wide screens the course sidebar reports the vocabulary and grammar counts of the current lesson.
 
